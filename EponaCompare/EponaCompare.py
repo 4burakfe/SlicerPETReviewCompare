@@ -25,8 +25,8 @@ from EponaLib.layouts import (  # noqa: E402
 )
 from EponaLib import compareviews as views  # noqa: E402
 from EponaLib.display import (  # noqa: E402
-    colorLegendsEnabled, setColorLegendsEnabled, showColorLegend, SliceGeometrySync, sliceNodeIDs,
-    TOOLBAR_HIDDEN_COLOR_MAPS, WindowLevelLink,
+    colorLegendsEnabled, setColorLegendsEnabled, showColorLegend, SliceGeometrySync, SliceViewResizeWatcher,
+    sliceNodeIDs, TOOLBAR_HIDDEN_COLOR_MAPS, useSmallestOrientationMarker, WindowLevelLink,
 )
 from EponaLib.measure import RulerTool  # noqa: E402
 from EponaLib.overlays import MipRoiOverlay, SliceWindowInfoOverlay  # noqa: E402
@@ -261,6 +261,8 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     def setup(self):
         ScriptedLoadableModuleWidget.setup(self)
         self.logic = EponaCompareLogic()
+        # Window / panel resized: fit the views again once their size has settled (see onViewsResized)
+        self.resizeWatcher = SliceViewResizeWatcher(self.onViewsResized, onResizeStarted=self.onViewsResizeStarted)
 
         timePointsButton = ctk.ctkCollapsibleButton()
         timePointsButton.text = "Time points"
@@ -423,6 +425,9 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         for timer in ("roiUpdateTimer", "selectorRefreshTimer"):
             if hasattr(self, timer):
                 getattr(self, timer).stop()
+        if getattr(self, "resizeWatcher", None) is not None:
+            self.resizeWatcher.stop()
+        _geometrySync.paused = False
         for overlay in self.mipOverlays.values():
             try:
                 overlay.clear()
@@ -485,6 +490,38 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.roiKeyEditor.refresh(key)
 
     # --- Selections (kept in the parameter node, so they are saved with the scene) ------------------------
+
+    # --- Castor DICOM Browser handoff ----------------------------------------------------------------------
+    # Optional: only Castor calls it (see Easy_fusion/Resources/Castor/handoff.json), after loading two studies for
+    # this module; nodesByRole maps the roles there to the loaded nodes. Without Castor nothing changes here.
+    def castorHandoff(self, nodesByRole):
+        """The two studies Castor loaded: 'image1' / 'anatomy1' = time point 1 (the earlier study), 'image2' /
+        'anatomy2' = time point 2 (the reference), as if picked in the selectors."""
+        def volume(role):
+            for node in nodesByRole.get(role) or []:
+                if node.IsA("vtkMRMLScalarVolumeNode") and not node.IsA("vtkMRMLLabelMapVolumeNode"):
+                    return node
+            return None
+        self.refreshSelectors()   # the new volumes into the lists now (otherwise on a timer)
+        for castorRole, role in (("image2", ROLE_TP2_PET), ("anatomy2", ROLE_TP2_CT),
+                                 ("image1", ROLE_TP1_PET), ("anatomy1", ROLE_TP1_CT)):
+            node = volume(castorRole)
+            if node is not None:
+                self.selectors[role].setCurrentNode(node)
+        chosen = [self.selected(role) for role in VOLUME_ROLES]
+        if all(node is not None for node in chosen) and len(set(node.GetID() for node in chosen)) == len(chosen):
+            # All four volumes are there: Register and Accept for the user (once the module panel is shown)
+            qt.QTimer.singleShot(0, self._castorRun)
+
+    def _castorRun(self):
+        if sceneIsBusy():
+            runWhenSceneSettled(self._castorRun)
+            return
+        try:
+            if self.onRegister():
+                self.onAccept()
+        except Exception:
+            logging.exception("EponaCompare: automatic Register / Accept after the Castor handoff failed")
 
     def restoreSelections(self):
         parameterNode = self.logic.getParameterNode()
@@ -594,9 +631,10 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         return tp1Ct, tp2Ct
 
     def onRegister(self):
+        """Register time point 1 onto time point 2. True when it worked."""
         inputs = self._checkRegistrationInputs()
         if inputs is None:
-            return
+            return False
         tp1Ct, tp2Ct = inputs
         progress = qt.QProgressDialog(slicer.util.mainWindow())
         progress.setWindowTitle("EponaCompare - registration")
@@ -619,16 +657,17 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             progress.close()
             slicer.util.warningDisplay(str(error), windowTitle="EponaCompare - registration")
             self.updateRegistrationStatus()
-            return
+            return False
         except Exception as error:
             progress.close()
             logging.exception("EponaCompare: registration failed")
             slicer.util.errorDisplay(f"Registration failed:\n{error}", detailedText=traceback.format_exc())
             self.updateRegistrationStatus()
-            return
+            return False
         progress.close()
         self.updateRegistrationStatus(result)
         slicer.util.showStatusMessage(f"EponaCompare: time point 1 moved {formatShift(result['shift'])}", 6000)
+        return True
 
     def onShowRegistrationViews(self):
         inputs = self._checkRegistrationInputs()
@@ -1127,6 +1166,7 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             logging.exception("EponaCompare: could not set up the reading views")
             return
         self.bindReadingObservers()
+        self.watchViewSizes()
         if fit:
             qt.QTimer.singleShot(150, self.logic.fitViews)   # views need their final size first
             if views.currentLayout() in COMPARE_DUAL_MONITOR_LAYOUT_IDS:
@@ -1136,6 +1176,25 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             qt.QTimer.singleShot(150, _geometrySync.alignToReferences)
         self.windowInfoOverlay.scheduleUpdate()
         self.scheduleRoiUpdate()
+
+    def watchViewSizes(self):
+        if getattr(self, "resizeWatcher", None) is not None:
+            self.resizeWatcher.watch([sliceNode for _, sliceNode, _ in views.compareSliceNodes()])
+        for _, sliceNode, _ in views.compareSliceNodes():
+            useSmallestOrientationMarker(sliceNode)   # the A / S / R marker as small as it gets
+
+    def onViewsResizeStarted(self):
+        _geometrySync.paused = True   # each view keeps its own geometry while it is being resized (no zoom drift)
+
+    def onViewsResized(self):
+        """The views kept their new size for VIEW_RESIZE_FIT_DELAY_MS: fit them to the volumes again on the same
+        slices (pan / zoom start over), and the MIPs. Only in a compare layout after Accept."""
+        _geometrySync.paused = False
+        if sceneIsBusy() or not views.isCompareLayoutShown():
+            return
+        if not (self.logic.isAccepted() and self.logic.timePointsComplete()):
+            return
+        self.logic.fitViews(keepSlicePositions=True)
 
     def bindReadingObservers(self):
         """Rotation button follows the MIP views (their animation mode can change elsewhere)."""
@@ -1182,6 +1241,8 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if current in COMPARE_LAYOUT_IDS and layoutID is not None:
             # Switched by the layout menu, a button or a scene: views are new or resized, fill and fit them
             qt.QTimer.singleShot(0, lambda: self.refreshReading(fit=True))
+        if not sceneIsBusy():
+            self.watchViewSizes()
         self.windowInfoOverlay.scheduleUpdate()
 
     # --- windows ---------------------------------------------------------------------------------------------
@@ -2074,17 +2135,21 @@ class EponaCompareLogic(ScriptedLoadableModuleLogic):
             except Exception:
                 logging.debug("EponaCompare: could not show the color legend", exc_info=True)
 
-    def fitViews(self):
-        """Fit the time point 2 fusion views, give every view of the same orientation that geometry, fit the MIPs."""
+    def fitViews(self, keepSlicePositions=False):
+        """Fit the time point 2 fusion views (centred, as large as fits without cropping), give every view of the
+        same orientation that geometry, fit the MIPs. keepSlicePositions (refit after a resize): stay on the
+        current slices and leave the MIPs' viewing direction as it is."""
         if sceneIsBusy():
             return
         views.repairViewSizes()     # a view the layout switch left stretched
-        views.fitReferenceViews()
+        views.fitReferenceViews(keepSlicePositions)
         _geometrySync.alignToReferences()
         timePoints = self.timePoints()
         center = views.volumeCenter(timePoints[2][0]) or views.volumeCenter(timePoints[2][1])
+        # Both MIPs at the same scale: large enough for the bigger of the two SPECT/PETs
+        extents = views.volumeExtents([timePoints[1][0], timePoints[2][0]])
         for timePoint in TIME_POINTS:
-            views.fitMip(timePoint, center)
+            views.fitMip(timePoint, center, rotateToAnterior=not keepSlicePositions, extents=extents)
 
 
 class EponaCompareTest(ScriptedLoadableModuleTest):

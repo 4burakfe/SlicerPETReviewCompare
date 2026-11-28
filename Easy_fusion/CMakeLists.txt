@@ -28,6 +28,7 @@ set(MODULE_PYTHON_RESOURCES
   Resources/Icons/${MODULE_NAME}.png
   Resources/Images/banner.jpg
   Resources/Images/logo.png
+  Resources/Castor/handoff.json
   Resources/Icons/Toolbar/color_legend.png
   Resources/Icons/Toolbar/go.png
   Resources/Icons/Toolbar/layout_axial_four_up.png

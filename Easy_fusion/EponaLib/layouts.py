@@ -341,6 +341,33 @@ def registerLayout(layoutID, description):
     return True
 
 
+# MIP zoom fit: a little room around the volume so its edges are not on the view border
+MIP_FIT_MARGIN = 1.03
+
+
+def rasExtents(rasBounds):
+    """(R, A, S) size in mm of RAS bounds (xmin, xmax, ymin, ymax, zmin, zmax), or None for empty bounds."""
+    extents = tuple(float(rasBounds[2 * i + 1]) - float(rasBounds[2 * i]) for i in range(3))
+    return extents if all(e > 0 for e in extents) else None
+
+
+def mipParallelScale(extents, viewSize, margin=MIP_FIT_MARGIN):
+    """
+    Parallel scale (half the visible height, mm) of an orthographic MIP view of viewSize pixels that shows a volume
+    of extents (R, A, S mm) as large as possible without cropping, head to feet upright: the height must hold S,
+    the width the wider of R and A (so a MIP turned to the side still fits). None without a usable size.
+    """
+    if extents is None or viewSize is None:
+        return None
+    width, height = float(viewSize[0]), float(viewSize[1])
+    if width <= 0 or height <= 0:
+        return None
+    halfHeight = float(extents[2]) / 2.0
+    halfWidthAsHeight = max(float(extents[0]), float(extents[1])) / 2.0 * height / width
+    scale = max(halfHeight, halfWidthAsHeight)
+    return scale * margin if scale > 0 else None
+
+
 def fieldOfViewForTarget(sourceFieldOfView, targetDimensions):
     """Same anatomical width as the source, height following the target view's aspect ratio."""
     width = float(sourceFieldOfView[0])

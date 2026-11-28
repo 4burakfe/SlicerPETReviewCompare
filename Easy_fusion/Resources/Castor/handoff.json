@@ -1,0 +1,113 @@
+{
+  "castorHandoff": 1,
+  "program": "Epona",
+  "logo": "../Images/logo.png",
+  "apps": [
+    {
+      "id": "epona.review",
+      "title": "SPECT/PET review",
+      "module": "Easy_fusion",
+      "priority": 30,
+      "roles": [
+        {
+          "role": "image",
+          "required": true,
+          "match": {
+            "modality": [
+              "PT",
+              "NM"
+            ],
+            "kind": [
+              "pet-static",
+              "spect",
+              "pet-gated",
+              "spect-gated",
+              "spect-projections",
+              "spect-projections-gated"
+            ],
+            "notText": "\\bmip\\b|screen ?(shot|capture)|secondary capture|\\breport\\b|rapor|dose ?(info|report)|protocol|scout|topogram|localizer|surview"
+          }
+        },
+        {
+          "role": "anatomy",
+          "match": {
+            "modality": [
+              "CT",
+              "MR"
+            ],
+            "notText": "scout|topogram|localizer|surview|\\bdose\\b|report|rapor|screen"
+          }
+        }
+      ],
+      "handoff": "castorHandoff"
+    },
+    {
+      "id": "epona.compare",
+      "title": "Compare two studies",
+      "module": "EponaCompare",
+      "priority": 80,
+      "studies": 2,
+      "roles": [
+        {
+          "role": "image1",
+          "required": true,
+          "timePoint": 1,
+          "match": {
+            "modality": [
+              "PT",
+              "NM"
+            ],
+            "kind": [
+              "pet-static",
+              "spect",
+              "spect-projections",
+              "spect-projections-gated"
+            ],
+            "notText": "\\bmip\\b|screen ?(shot|capture)|secondary capture|\\breport\\b|rapor|dose ?(info|report)|protocol|scout|topogram|localizer|surview"
+          }
+        },
+        {
+          "role": "anatomy1",
+          "timePoint": 1,
+          "match": {
+            "modality": [
+              "CT",
+              "MR"
+            ],
+            "notText": "scout|topogram|localizer|surview|\\bdose\\b|report|rapor|screen"
+          }
+        },
+        {
+          "role": "image2",
+          "required": true,
+          "timePoint": 2,
+          "match": {
+            "modality": [
+              "PT",
+              "NM"
+            ],
+            "kind": [
+              "pet-static",
+              "spect",
+              "spect-projections",
+              "spect-projections-gated"
+            ],
+            "notText": "\\bmip\\b|screen ?(shot|capture)|secondary capture|\\breport\\b|rapor|dose ?(info|report)|protocol|scout|topogram|localizer|surview"
+          }
+        },
+        {
+          "role": "anatomy2",
+          "timePoint": 2,
+          "match": {
+            "modality": [
+              "CT",
+              "MR"
+            ],
+            "notText": "scout|topogram|localizer|surview|\\bdose\\b|report|rapor|screen"
+          }
+        }
+      ],
+      "handoff": "castorHandoff"
+    }
+  ]
+}

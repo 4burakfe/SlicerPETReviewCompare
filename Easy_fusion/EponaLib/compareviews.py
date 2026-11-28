@@ -13,11 +13,12 @@ import slicer
 from .layouts import (
     buildCompareLayoutDescriptions, COMPARE_DUAL_MONITOR_LAYOUT_IDS, COMPARE_DUAL_MONITOR_WINDOW_TITLE,
     COMPARE_LAYOUT_IDS, COMPARE_MIP_VIEWS, COMPARE_PET_ONLY_ATTRIBUTE, COMPARE_SLICE_VIEWS, compareViewName,
-    hasMultipleScreens, isCompareView, PET_ONLY_SOURCE_ROLE, registerLayout, showOnSecondScreen,
+    hasMultipleScreens, isCompareView, mipParallelScale, PET_ONLY_SOURCE_ROLE, rasExtents, registerLayout,
+    showOnSecondScreen,
 )
 from .display import (
-    CUSTOM_COLOR_MAPS, customColorNode, fillHotIronTable, findColorNode, mipGreyRange, setMipTransferFunctions,
-    syncSliceViewSize,
+    CUSTOM_COLOR_MAPS, customColorNode, fillHotIronTable, findColorNode, fitSliceKeepingPosition, mipGreyRange,
+    setMipTransferFunctions, syncSliceViewSize, useSmallestOrientationMarker,
 )
 from .measure import isRulerNode
 from .roiset import ROI_SET_ATTRIBUTE
@@ -153,8 +154,9 @@ def repairViewSizes():
             logging.info(f"EponaCompare: view {name} was stretched; its size / aspect ratio was corrected")
 
 
-def fitReferenceViews():
-    """Fit the time point 2 fusion views (the references of the geometry groups) to their volumes."""
+def fitReferenceViews(keepSlicePositions=False):
+    """Fit the time point 2 fusion views (the references of the geometry groups) to their volumes: centred, as
+    large as fits without cropping. keepSlicePositions: stay on the current slice (refit after a resize)."""
     layoutManager = slicer.app.layoutManager()
     if layoutManager is None:
         return
@@ -162,7 +164,8 @@ def fitReferenceViews():
         name = group[0].GetLayoutName()
         sliceWidget = layoutManager.sliceWidget(name)
         if sliceWidget is not None:
-            sliceWidget.sliceLogic().FitSliceToAll()
+            fitSliceKeepingPosition(sliceWidget.sliceLogic(), keepSlicePositions)
+
 
 
 # ---------------------------------------------------------------------------
@@ -346,6 +349,7 @@ def configureMipView(viewNode):
     viewNode.SetAxisLabelsVisible(0)
     viewNode.SetBackgroundColor(1.0, 1.0, 1.0)
     viewNode.SetBackgroundColor2(1.0, 1.0, 1.0)
+    useSmallestOrientationMarker(viewNode)
     viewNode.EndModify(wasModifying)
 
 
@@ -411,8 +415,10 @@ def threeDWidget(timePoint):
     return None
 
 
-def fitMip(timePoint, centerWorld, rotateToAnterior=True):
-    """Anterior MIP centred on centerWorld, MIP_FIT_HEIGHT_MM high (same for both time points)."""
+def fitMip(timePoint, centerWorld, rotateToAnterior=True, extents=None):
+    """Anterior MIP centred on centerWorld, zoomed so a volume of extents (R, A, S mm) fits the view as large as
+    possible (pass the same extents for both time points: same scale for comparing). MIP_FIT_HEIGHT_MM high when
+    extents is not known."""
     widget = threeDWidget(timePoint)
     if widget is None or centerWorld is None:
         return
@@ -427,7 +433,8 @@ def fitMip(timePoint, centerWorld, rotateToAnterior=True):
     focalPoint, position = camera.GetFocalPoint(), camera.GetPosition()
     camera.SetFocalPoint(*centerWorld)
     camera.SetPosition(*[p + c - f for p, c, f in zip(position, centerWorld, focalPoint)])
-    camera.SetParallelScale(MIP_FIT_HEIGHT_MM / 2.0)
+    scale = mipParallelScale(extents, renderer.GetSize())
+    camera.SetParallelScale(scale or MIP_FIT_HEIGHT_MM / 2.0)
     renderer.ResetCameraClippingRange()
     view.forceRender()
 
@@ -449,6 +456,20 @@ def setMipRotation(enabled, speedMs):
         viewNode.SetAnimationMs(int(speedMs))
         viewNode.SetAnimationMode(1 if enabled else 0)   # vtkMRMLViewNode Spin / Off
         viewNode.EndModify(wasModifying)
+
+
+def volumeExtents(volumeNodes):
+    """(R, A, S) size in mm that holds each of the volumes (the largest of each side), or None."""
+    result = None
+    for volumeNode in volumeNodes:
+        if volumeNode is None:
+            continue
+        bounds = [0.0] * 6
+        volumeNode.GetRASBounds(bounds)
+        extents = rasExtents(bounds)
+        if extents is not None:
+            result = extents if result is None else tuple(max(a, b) for a, b in zip(result, extents))
+    return result
 
 
 def volumeCenter(volumeNode):

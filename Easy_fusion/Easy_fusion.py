@@ -31,7 +31,7 @@ from EponaLib.layouts import (  # noqa: F401
     hasMultipleScreens, LAYOUT_AXIAL_FOUR_UP_ID, LAYOUT_CT_FUSION_PET_3D_ID, LAYOUT_DUAL_MONITOR_FUSION_MIDDLE_ID,
     LAYOUT_DUAL_MONITOR_ID, LAYOUT_FOUR_UP_ID, LAYOUT_TWO_BY_TWO_ID, PET_ONLY_DISPLAY_ID,
     isCompareView, PET_ONLY_SOURCE_ROLE, PET_ONLY_VOLUME_ATTRIBUTE, PET_ONLY_VOLUME_ID, secondaryScreen,
-    showOnSecondScreen, SINGLE_SCREEN_FALLBACK_LAYOUT_ID, SLICE_VIEW_ROLES,
+    showOnSecondScreen, SINGLE_SCREEN_FALLBACK_LAYOUT_ID, SLICE_VIEW_ROLES, mipParallelScale, rasExtents,
 )
 from EponaLib.shortcuts import (  # noqa: F401
     RoiKeyEditor, registerRoiShortcut, registerShortcut, roiKeyLabel, unregisterShortcuts, viewUnderCursor,
@@ -53,8 +53,8 @@ from EponaLib.values import (  # noqa: F401
 from EponaLib.display import (  # noqa: F401
     bindWindowLevelSync, colorLegendsEnabled, CUSTOM_COLOR_MAPS, customColorNode, customColorRGB, fillHotIronTable,
     findColorNode, hotIronRGB, repairCustomColorNodes, setColorLegendsEnabled, showColorLegend, sliceNodeIDs,
-    mipGreyRange, setMipTransferFunctions, SliceGeometrySync, syncSliceViewSize, TOOLBAR_HIDDEN_COLOR_MAPS,
-    unbindWindowLevelSync,
+    fitSliceKeepingPosition, mipGreyRange, setMipTransferFunctions, SliceGeometrySync, SliceViewResizeWatcher,
+    syncSliceViewSize, TOOLBAR_HIDDEN_COLOR_MAPS, unbindWindowLevelSync, useSmallestOrientationMarker,
 )
 from EponaLib.roi import (  # noqa: F401
     DEFAULT_ABSOLUTE_THRESHOLD, DEFAULT_RELATIVE_THRESHOLD, DEFAULT_ROI_LABEL_FIELDS, DEFAULT_ROI_RADIUS_MM,
@@ -108,7 +108,7 @@ SETTINGS_SYNC_VIEWS = "EasyFusion/SyncViews"   # same-orientation views scroll /
 # Wait for the layout manager to create / resize view widgets before grouping the views
 VIEW_SYNC_DELAY_MS = 250
 # MIP zoom fit: the 3D view always starts showing this much anatomy from top to bottom (mm)
-MIP_FIT_HEIGHT_MM = 1200.0
+MIP_FIT_HEIGHT_MM = 1200.0   # only when the volume / view size is not known; normally the MIP fits the volume
 # Fit again once the orthographic switch and the layout change have been applied (after alignSliceViews' 150 ms)
 MIP_FIT_DELAY_MS = 300
 MIP_RANGE_REFRESH_DELAYS_MS = (MIP_FIT_DELAY_MS + 100, 1500)   # after Go: the MIP view has rendered by then
@@ -430,6 +430,8 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             logging.warning(f"EasyFusion: banner file not found at {bannerPath}")
         self.logic = Easy_fusionLogic()
         self.filterLogic = Easy_fusionFilterLogic()
+        # Window / panel resized: fit the views again once their size has settled (see onViewsResized)
+        self.resizeWatcher = SliceViewResizeWatcher(self.onViewsResized, onResizeStarted=self.onViewsResizeStarted)
 
         parametersCollapsibleButton = ctk.ctkCollapsibleButton()
         parametersCollapsibleButton.text = "Parameters"
@@ -1195,6 +1197,37 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         EponaLib.reloadAll()
         ScriptedLoadableModuleWidget.onReload(self)
 
+    # --- Castor DICOM Browser handoff ----------------------------------------------------------------------
+    # Optional: only Castor calls it (see Resources/Castor/handoff.json), after loading series for this module;
+    # nodesByRole maps the roles of handoff.json to the loaded nodes. Without Castor nothing changes here.
+    def castorHandoff(self, nodesByRole):
+        """The SPECT / PET ('image') and CT / MR ('anatomy') Castor loaded, as if picked in the input selectors."""
+        def volume(role):
+            for node in nodesByRole.get(role) or []:
+                if node.IsA("vtkMRMLScalarVolumeNode") and not node.IsA("vtkMRMLLabelMapVolumeNode"):
+                    return node
+            return None
+        anatomy, image = volume("anatomy"), volume("image")
+        if anatomy is not None:
+            self.inputVolumeSelectorCT.setCurrentNode(anatomy)
+        if image is not None:
+            self.inputVolumeSelector.setCurrentNode(image)
+        if anatomy is not None and image is not None and anatomy is not image:
+            # Both volumes are there: press Go for the user (once the module panel is shown)
+            qt.QTimer.singleShot(0, self._castorGo)
+
+    def _castorGo(self):
+        if sceneIsBusy():
+            runWhenSceneSettled(self._castorGo)
+            return
+        pet, ct = self.inputVolumeSelector.currentNode(), self.inputVolumeSelectorCT.currentNode()
+        if pet is None or ct is None or pet is ct:
+            return
+        try:
+            self.DoFusion()
+        except Exception:
+            logging.exception("EasyFusion: automatic Go after the Castor handoff failed")
+
     def enter(self):
         self.observeThreeDViewNode()
         try:
@@ -1269,6 +1302,8 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         unregisterShortcuts(MODULE_SHORTCUT_OWNER)
         slicescroll.instance().release(MODULE_SHORTCUT_OWNER)
         mippick.instance().release(MODULE_SHORTCUT_OWNER)
+        if getattr(self, "resizeWatcher", None) is not None:
+            self.resizeWatcher.stop()
         _viewSync.clear()
         self.roiSet.release()
         if slicer.app.layoutManager() is not None:
@@ -1486,6 +1521,7 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             viewNode.SetBackgroundColor2(1.0, 1.0, 1.0)
             viewNode.SetAnimationMs(int(self.rotationSpeedSlider.value))
             viewNode.SetAnimationMode(ANIMATION_OFF)  # no auto-rotation; the user starts it with the button
+            useSmallestOrientationMarker(viewNode)
             viewNode.EndModify(wasModifying)
             self.observeThreeDViewNode()
 
@@ -1727,6 +1763,10 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         at the same slice position, pan and zoom: scrolling or zooming the axial fusion moves the axial CT and PET
         too. Off: 'Keep same-orientation views together' in the Layouts section.
         """
+        if getattr(self, "resizeWatcher", None) is not None and not sceneIsBusy():
+            self.resizeWatcher.watch([sliceNode for _, sliceNode, _ in self.logic.roleSliceNodes()])
+            for _, sliceNode, _ in self.logic.roleSliceNodes():
+                useSmallestOrientationMarker(sliceNode)   # the A / S / R marker as small as it gets
         if not getattr(self, "syncViewsCheckBox", None) or not self.syncViewsCheckBox.checked or sceneIsBusy():
             _viewSync.clear()
             return
@@ -1737,6 +1777,25 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             groups.setdefault(self.logic.getSliceOrientation(sliceNode), []).append((rank, name, sliceNode))
         _viewSync.setGroups([[node for _, _, node in sorted(members, key=lambda m: (m[0], m[1]))]
                              for members in groups.values()])
+
+    def onViewsResizeStarted(self):
+        _viewSync.paused = True   # each view keeps its own geometry while it is being resized (no zoom drift)
+
+    def onViewsResized(self):
+        """The views kept their new size for VIEW_RESIZE_FIT_DELAY_MS: fit them to the volumes again on the same
+        slices (pan / zoom start over), and the MIP. Only once Go has filled the views of an Epona layout."""
+        _viewSync.paused = False
+        if sceneIsBusy():
+            return
+        layoutManager = slicer.app.layoutManager()
+        if layoutManager is None or layoutManager.layout not in EASYFUSION_LAYOUT_IDS:
+            return
+        settingsNode = self.logic.getSettingsNode(create=False)
+        if settingsNode is None or settingsNode.GetNodeReference(SETTINGS_PET_ROLE) is None:
+            return   # Go has not been pressed in this scene
+        self.repairSliceAspects()
+        self.alignSliceViews(list(SLICE_VIEW_ROLES), keepSlicePositions=True)
+        self.refitMIP()
 
     def scheduleViewSyncUpdate(self):
         qt.QTimer.singleShot(VIEW_SYNC_DELAY_MS, self.updateViewSync)
@@ -1780,8 +1839,9 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 # the toolbar was deleted (cleanup, or a new instance of the module replaced it): forget its labels
                 self.toolbarSelectorLabels = {}
 
-    def alignSliceViews(self, changedViews):
-        """Fit views whose CT changed, then give same-orientation views the same position and zoom."""
+    def alignSliceViews(self, changedViews, keepSlicePositions=False):
+        """Fit views whose CT changed (centred in the volumes, as large as fits without cropping), then give
+        same-orientation views the same position and zoom. keepSlicePositions: stay on the current slices."""
         if sceneIsBusy():
             return
         groups = {}
@@ -1790,7 +1850,7 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         for members in groups.values():
             referenceWidget = next((w for name, w in members if SLICE_VIEW_ROLES[name][1] == "fusion"), members[0][1])
             if any(name in changedViews for name, _ in members):
-                referenceWidget.sliceLogic().FitSliceToAll()
+                fitSliceKeepingPosition(referenceWidget.sliceLogic(), keepSlicePositions)
             for name, sliceWidget in members:
                 if sliceWidget is not referenceWidget:
                     self.logic.copySliceGeometry(referenceWidget.mrmlSliceNode(), sliceWidget.mrmlSliceNode())
@@ -1801,7 +1861,7 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     # ------------------------------------------------------------------
 
     def fitMIPToView(self, volumeNode):
-        """Center the MIP on the volume and zoom so the 3D view shows MIP_FIT_HEIGHT_MM from top to bottom."""
+        """Center the MIP on the volume and zoom so the whole volume fits the 3D view as large as possible."""
         threeDWidget = self.getThreeDWidget()
         if threeDWidget is None or volumeNode is None or not slicer.mrmlScene.IsNodePresent(volumeNode):
             return
@@ -1818,7 +1878,8 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         focalPoint, position = camera.GetFocalPoint(), camera.GetPosition()
         camera.SetFocalPoint(*center)
         camera.SetPosition(*[p + c - f for p, c, f in zip(position, center, focalPoint)])
-        camera.SetParallelScale(MIP_FIT_HEIGHT_MM / 2.0)  # parallel scale = half of the visible height
+        scale = mipParallelScale(rasExtents(bounds), renderer.GetSize())
+        camera.SetParallelScale(scale or MIP_FIT_HEIGHT_MM / 2.0)  # parallel scale = half of the visible height
         renderer.ResetCameraClippingRange()
         threeDView.forceRender()
 

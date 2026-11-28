@@ -286,6 +286,18 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(layouts.fieldOfViewForTarget((300.0, 200.0, 1.0), (600, 300)), (300.0, 150.0, 1.0))
         self.assertIsNone(layouts.fieldOfViewForTarget((300.0, 200.0, 1.0), (0, 300)))
 
+    def test_mip_parallel_scale(self):
+        self.assertEqual(layouts.rasExtents((-300, 300, -200, 200, -900, 100)), (600.0, 400.0, 1000.0))
+        self.assertIsNone(layouts.rasExtents((0, 0, 0, 10, 0, 10)))
+        # square view: the 1000 mm height decides (a 400 x 800 view: the 600 mm width, 300 mm x 2)
+        self.assertAlmostEqual(layouts.mipParallelScale((600.0, 400.0, 1000.0), (800, 800), margin=1.0), 500.0)
+        self.assertAlmostEqual(layouts.mipParallelScale((600.0, 400.0, 1000.0), (400, 800), margin=1.0), 600.0)
+        # wide, short view (brain): the 300 mm width decides: half width 150 mm at 2:1 -> half height 75 mm
+        self.assertAlmostEqual(layouts.mipParallelScale((300.0, 250.0, 120.0), (800, 400), margin=1.0), 150.0 / 2)
+        self.assertAlmostEqual(layouts.mipParallelScale((300.0, 250.0, 200.0), (800, 400), margin=1.0), 100.0)
+        self.assertIsNone(layouts.mipParallelScale((300.0, 250.0, 200.0), (0, 400)))
+        self.assertIsNone(layouts.mipParallelScale(None, (800, 400)))
+
 
 def _phantomCt(shape, spacing, origin, bodyShift=(0.0, 0.0, 0.0), seed=0):
     """

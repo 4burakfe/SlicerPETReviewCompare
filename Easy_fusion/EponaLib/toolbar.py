@@ -96,6 +96,34 @@ def modulePanelDock():
         return None
 
 
+# The module panel is no wider than this while an Epona module is shown (other modules: Slicer's own limit)
+PANEL_MAX_WIDTH = 600
+_panelWidthLimit = {"owner": None, "original": None}
+
+
+def limitPanelWidth(owner, maxWidth=PANEL_MAX_WIDTH):
+    """While owner's module is shown: the module panel at most maxWidth px wide (restorePanelWidth undoes it)."""
+    dock = modulePanelDock()
+    if dock is None:
+        return
+    state = _panelWidthLimit
+    if state["owner"] is None:
+        state["original"] = dock.maximumWidth
+    state["owner"] = owner
+    dock.setMaximumWidth(int(maxWidth))
+
+
+def restorePanelWidth(owner):
+    """Give the module panel back its own maximum width (only if owner set the limit)."""
+    state = _panelWidthLimit
+    if state["owner"] != owner:
+        return
+    dock = modulePanelDock()
+    if dock is not None and state["original"] is not None:
+        dock.setMaximumWidth(int(state["original"]))
+    state["owner"], state["original"] = None, None
+
+
 def colorBarPixmap(rgbAt, size=COLOR_ICON_SIZE):
     """Vertical color bar: rgbAt(t) for t from 0 (bottom) to 1 (top), components 0..1."""
     width, height = size

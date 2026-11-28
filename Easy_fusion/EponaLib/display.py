@@ -2,6 +2,7 @@
 color stops, Epona's own color tables (Resources/ColorMaps), color table lookup, color legends of the fusion views."""
 
 import csv
+import logging
 import os
 import re
 
@@ -227,6 +228,10 @@ class SliceGeometrySync:
         self.groups = []
         self._observations = []
         self._syncing = False
+        # True while the views are being resized (SliceViewResizeWatcher): every view keeps its own geometry until
+        # the resize has ended and the views are fitted again. Copying between views that are each resized step by
+        # step makes the zoom drift (the views kept zooming out while a window was made smaller).
+        self.paused = False
 
     def setGroups(self, groups):
         """groups: lists of slice nodes that move together. The first node of each group is the reference."""
@@ -237,6 +242,7 @@ class SliceGeometrySync:
                 self._observations.append((node, node.AddObserver(vtk.vtkCommand.ModifiedEvent, self._onModified)))
 
     def clear(self):
+        self.paused = False
         for node, tag in self._observations:
             try:
                 node.RemoveObserver(tag)
@@ -251,7 +257,7 @@ class SliceGeometrySync:
             self.syncFrom(group[0], group)
 
     def _onModified(self, caller, event):
-        if self._syncing:
+        if self._syncing or self.paused:
             return
         for group in self.groups:
             if any(node is caller for node in group):
@@ -272,6 +278,98 @@ class SliceGeometrySync:
                     copySliceGeometry(source, node)
         finally:
             self._syncing = False
+
+
+def fitSliceKeepingPosition(sliceLogic, keepSlicePosition=True):
+    """FitSliceToAll (centres the slice in the volumes and zooms to fit), optionally back on the same slice."""
+    offset = sliceLogic.GetSliceOffset() if keepSlicePosition else None
+    sliceLogic.FitSliceToAll()
+    if offset is not None:
+        sliceLogic.SetSliceOffset(offset)
+
+
+def useSmallestOrientationMarker(viewNode):
+    """The orientation marker (the cube / figure with A, S, R... set in Slicer's view settings) at its smallest
+    size in this view. The marker type itself is left as the user chose it."""
+    if viewNode is None or not hasattr(viewNode, "SetOrientationMarkerSize"):
+        return
+    try:
+        small = slicer.vtkMRMLAbstractViewNode.OrientationMarkerSizeSmall
+        if viewNode.GetOrientationMarkerSize() != small:
+            viewNode.SetOrientationMarkerSize(small)
+    except Exception:
+        logging.debug("Epona: could not make the orientation marker small", exc_info=True)
+
+
+# Views are fitted again this long after their size stopped changing (dragging a window edge resizes them many times)
+VIEW_RESIZE_FIT_DELAY_MS = 500
+
+
+class SliceViewResizeWatcher:
+    """
+    Notices size changes of slice views (window resized, module panel shown or hidden, Monitor 2 window placed)
+    from their slice nodes' dimensions, and calls onResized once no view has changed size for delayMs.
+    onResizeStarted (optional) is called at the first change of a resize.
+    """
+
+    def __init__(self, onResized, onResizeStarted=None, delayMs=VIEW_RESIZE_FIT_DELAY_MS):
+        self._onResized = onResized
+        self._onResizeStarted = onResizeStarted
+        self._observations = []
+        self._sizes = {}
+        self._timer = qt.QTimer()
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(int(delayMs))
+        self._timer.connect("timeout()", self._fire)
+
+    def watch(self, sliceNodes):
+        """Follow these slice nodes (the views of the current layout). Unchanged list: nothing to do."""
+        nodes = [node for node in sliceNodes if node is not None]
+        if [node for node, _ in self._observations] == nodes:
+            return
+        self._removeObservers()
+        for node in nodes:
+            self._sizes[node.GetID()] = self._size(node)
+            self._observations.append((node, node.AddObserver(vtk.vtkCommand.ModifiedEvent, self._onModified)))
+
+    def stop(self):
+        self._timer.stop()
+        self._removeObservers()
+
+    @staticmethod
+    def _size(node):
+        dimensions = node.GetDimensions()
+        return (int(dimensions[0]), int(dimensions[1]))
+
+    def _removeObservers(self):
+        for node, tag in self._observations:
+            try:
+                node.RemoveObserver(tag)
+            except Exception:
+                pass
+        self._observations = []
+        self._sizes = {}
+
+    def _onModified(self, caller, event):
+        size = self._size(caller)
+        key = caller.GetID()
+        if self._sizes.get(key) == size:
+            return   # scrolling, panning, zooming...: not a resize
+        self._sizes[key] = size
+        if size[0] <= 0 or size[1] <= 0:
+            return   # a view squeezed to nothing while a layout is rebuilt: wait for its real size
+        if not self._timer.isActive() and self._onResizeStarted is not None:
+            try:
+                self._onResizeStarted()
+            except Exception:
+                logging.exception("Epona: view resize start handler failed")
+        self._timer.start()   # (re)started: fires once the views have kept their size for the delay
+
+    def _fire(self):
+        try:
+            self._onResized()
+        except Exception:
+            logging.exception("Epona: fitting the views after a resize failed")
 
 
 def fillHotIronTable(colorNode):
