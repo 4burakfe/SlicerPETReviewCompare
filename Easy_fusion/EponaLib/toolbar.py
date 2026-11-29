@@ -98,6 +98,7 @@ def modulePanelDock():
 
 # The module panel is no wider than this while an Epona module is shown (other modules: Slicer's own limit)
 PANEL_MAX_WIDTH = 600
+QWIDGETSIZE_MAX = 16777215   # Qt's "no maximum" width
 _panelWidthLimit = {"owner": None, "original": None}
 
 
@@ -108,7 +109,9 @@ def limitPanelWidth(owner, maxWidth=PANEL_MAX_WIDTH):
         return
     state = _panelWidthLimit
     if state["owner"] is None:
-        state["original"] = dock.maximumWidth
+        # Another module's own 600 px limit (e.g. Castor's full browser mode) is not the panel's real limit
+        original = int(dock.maximumWidth)
+        state["original"] = original if original > maxWidth else QWIDGETSIZE_MAX
     state["owner"] = owner
     dock.setMaximumWidth(int(maxWidth))
 

@@ -41,7 +41,7 @@ from EponaLib import mippick  # noqa: E402
 from EponaLib.measure import RulerTool  # noqa: F401
 from EponaLib.toolbar import (  # noqa: F401
     CT_PRESET_ICONS, EponaToolBar, isToolbarEnabled, LAYOUT_ICONS, MRI_PRESET_ICONS, PERCENT_PRESET_ICONS,
-    richToolTip, SUV_PRESET_ICONS, TOOLBAR_SELECTOR_WIDTH,
+    limitPanelWidth, restorePanelWidth, richToolTip, SUV_PRESET_ICONS, TOOLBAR_SELECTOR_WIDTH,
 )
 from EponaLib.values import (  # noqa: F401
     CT_WINDOW_PRESETS, initialPetRange, looksLikeCT, MRI_PERCENTILE_PRESETS,
@@ -1202,6 +1202,7 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     # nodesByRole maps the roles of handoff.json to the loaded nodes. Without Castor nothing changes here.
     def castorHandoff(self, nodesByRole):
         """The SPECT / PET ('image') and CT / MR ('anatomy') Castor loaded, as if picked in the input selectors."""
+        self.schedulePanelWidth()   # Castor may give the panel its own width back after this module was entered
         def volume(role):
             for node in nodesByRole.get(role) or []:
                 if node.IsA("vtkMRMLScalarVolumeNode") and not node.IsA("vtkMRMLLabelMapVolumeNode"):
@@ -1228,7 +1229,23 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         except Exception:
             logging.exception("EasyFusion: automatic Go after the Castor handoff failed")
 
+    # --- module panel width ----------------------------------------------------------------------------------
+    # At most 600 px while this module is shown. Applied again shortly after entering and after a handoff / view
+    # resize, because another module (e.g. Castor leaving its full browser mode) can reset the limit after enter().
+    PANEL_ENFORCE_DELAYS_MS = (0, 400, 1500)
+
+    def enforcePanelWidth(self):
+        if getattr(self, "_panelLimitActive", False):
+            limitPanelWidth(MODULE_SHORTCUT_OWNER)
+
+    def schedulePanelWidth(self):
+        for delay in self.PANEL_ENFORCE_DELAYS_MS:
+            qt.QTimer.singleShot(delay, self.enforcePanelWidth)
+
     def enter(self):
+        self._panelLimitActive = True   # the module panel no wider than 600 px while Epona is shown
+        self.enforcePanelWidth()
+        self.schedulePanelWidth()
         self.observeThreeDViewNode()
         try:
             self.leftDragScrollCheckBox.checked = slicescroll.leftDragScrollEnabled()
@@ -1252,6 +1269,8 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.refreshFilterModels()  # models may have been added to the folder in the meantime
 
     def exit(self):
+        self._panelLimitActive = False
+        restorePanelWidth(MODULE_SHORTCUT_OWNER)
         slicescroll.instance().release(MODULE_SHORTCUT_OWNER)   # Slicer's own left drag outside the module
         mippick.instance().release(MODULE_SHORTCUT_OWNER)
         if getattr(self, "ruler", None) is not None:
@@ -1300,6 +1319,8 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         except Exception:
             logging.exception("EasyFusion: could not remove the filter crop ROI")
         unregisterShortcuts(MODULE_SHORTCUT_OWNER)
+        self._panelLimitActive = False
+        restorePanelWidth(MODULE_SHORTCUT_OWNER)
         slicescroll.instance().release(MODULE_SHORTCUT_OWNER)
         mippick.instance().release(MODULE_SHORTCUT_OWNER)
         if getattr(self, "resizeWatcher", None) is not None:
@@ -1782,6 +1803,10 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         _viewSync.paused = True   # each view keeps its own geometry while it is being resized (no zoom drift)
 
     def onViewsResized(self):
+        self.enforcePanelWidth()   # a panel that grew past 600 px (limit reset elsewhere) shrinks again
+        self._fitViewsAfterResize()
+
+    def _fitViewsAfterResize(self):
         """The views kept their new size for VIEW_RESIZE_FIT_DELAY_MS: fit them to the volumes again on the same
         slices (pan / zoom start over), and the MIP. Only once Go has filled the views of an Epona layout."""
         _viewSync.paused = False

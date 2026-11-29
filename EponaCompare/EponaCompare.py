@@ -45,7 +45,7 @@ from EponaLib import mippick  # noqa: E402
 from EponaLib.studyinfo import imagingTime, volumeLabel  # noqa: E402
 from EponaLib.toolbar import (  # noqa: E402
     CT_PRESET_ICONS, EponaToolBar, isToolbarEnabled, LAYOUT_ICONS, PERCENT_PRESET_ICONS, richToolTip,
-    SELECTOR_MIN_CONTENTS, SUV_PRESET_ICONS,
+    limitPanelWidth, restorePanelWidth, SELECTOR_MIN_CONTENTS, SUV_PRESET_ICONS,
 )
 from EponaLib.display import customColorRGB, hotIronRGB  # noqa: E402
 from EponaLib.registration import (  # noqa: E402
@@ -420,6 +420,8 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 logging.exception("EponaCompare: could not remove the toolbar")
             self.toolbar = None
         unregisterShortcuts(MODULE_NAME)
+        self._panelLimitActive = False
+        restorePanelWidth(MODULE_NAME)
         slicescroll.instance().release(MODULE_NAME)
         mippick.instance().release(MODULE_NAME)
         for timer in ("roiUpdateTimer", "selectorRefreshTimer"):
@@ -444,7 +446,23 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             slicer.app.layoutManager().disconnect("layoutChanged(int)", self.onLayoutChanged)
         self.removeObservers()
 
+    # --- module panel width ----------------------------------------------------------------------------------
+    # At most 600 px while this module is shown. Applied again shortly after entering and after a handoff / view
+    # resize, because another module (e.g. Castor leaving its full browser mode) can reset the limit after enter().
+    PANEL_ENFORCE_DELAYS_MS = (0, 400, 1500)
+
+    def enforcePanelWidth(self):
+        if getattr(self, "_panelLimitActive", False):
+            limitPanelWidth(MODULE_NAME)
+
+    def schedulePanelWidth(self):
+        for delay in self.PANEL_ENFORCE_DELAYS_MS:
+            qt.QTimer.singleShot(delay, self.enforcePanelWidth)
+
     def enter(self):
+        self._panelLimitActive = True   # the module panel no wider than 600 px while the module is shown
+        self.enforcePanelWidth()
+        self.schedulePanelWidth()
         try:
             self.leftDragScrollCheckBox.checked = slicescroll.leftDragScrollEnabled()
             slicescroll.instance().acquire(MODULE_NAME)
@@ -466,6 +484,8 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.updateToolbarButton()
 
     def exit(self):
+        self._panelLimitActive = False
+        restorePanelWidth(MODULE_NAME)
         slicescroll.instance().release(MODULE_NAME)   # Slicer's own left drag outside the module
         mippick.instance().release(MODULE_NAME)
         if getattr(self, "ruler", None) is not None:
@@ -503,6 +523,7 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                     return node
             return None
         self.refreshSelectors()   # the new volumes into the lists now (otherwise on a timer)
+        self.schedulePanelWidth()   # Castor may give the panel its own width back after this module was entered
         for castorRole, role in (("image2", ROLE_TP2_PET), ("anatomy2", ROLE_TP2_CT),
                                  ("image1", ROLE_TP1_PET), ("anatomy1", ROLE_TP1_CT)):
             node = volume(castorRole)
@@ -1190,6 +1211,7 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         """The views kept their new size for VIEW_RESIZE_FIT_DELAY_MS: fit them to the volumes again on the same
         slices (pan / zoom start over), and the MIPs. Only in a compare layout after Accept."""
         _geometrySync.paused = False
+        self.enforcePanelWidth()   # a panel that grew past 600 px (limit reset elsewhere) shrinks again
         if sceneIsBusy() or not views.isCompareLayoutShown():
             return
         if not (self.logic.isAccepted() and self.logic.timePointsComplete()):
