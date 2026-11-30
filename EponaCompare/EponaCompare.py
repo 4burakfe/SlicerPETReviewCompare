@@ -21,7 +21,7 @@ from EponaLib.layouts import (  # noqa: E402
     COMPARE_DEFAULT_LAYOUT_ID, COMPARE_DUAL_MONITOR_LAYOUT_IDS, COMPARE_LAYOUT_IDS, COMPARE_SLICE_VIEWS,
     COMPARE_VIEW_COLORS, compareViewTimePoint, hasMultipleScreens, isCompareView, LAYOUT_COMPARE_AXIAL_CORONAL_ID,
     LAYOUT_COMPARE_AXIAL_CT_ID, LAYOUT_COMPARE_AXIAL_PET_ID, LAYOUT_COMPARE_DUAL_MONITOR_ID, LAYOUT_REGISTRATION_ID,
-    REGISTRATION_VIEWS, registerLayout, registrationLayoutDescription,
+    REGISTRATION_VIEWS, registerLayout, registrationLayoutDescription, defaultCompareLayoutID,
 )
 from EponaLib import compareviews as views  # noqa: E402
 from EponaLib.display import (  # noqa: E402
@@ -442,6 +442,13 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             logging.exception("EponaCompare: could not remove the window info")
         for roiSet in self.roiSets.values():
             roiSet.release()
+        # The MIP view nodes outlive this panel (they are not removed with the scene): their observers must go
+        for viewNode, tag in getattr(self, "_observedMipViews", []):
+            try:
+                viewNode.RemoveObserver(tag)
+            except Exception:
+                pass
+        self._observedMipViews = []
         if slicer.app.layoutManager() is not None:
             slicer.app.layoutManager().disconnect("layoutChanged(int)", self.onLayoutChanged)
         self.removeObservers()
@@ -540,7 +547,11 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             return
         try:
             if self.onRegister():
-                self.onAccept()
+                self._acceptWithDefaultLayout = True   # opened from Castor: always the default reading layout
+                try:
+                    self.onAccept()
+                finally:
+                    self._acceptWithDefaultLayout = False
         except Exception:
             logging.exception("EponaCompare: automatic Register / Accept after the Castor handoff failed")
 
@@ -1136,8 +1147,12 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         transformNode = self.logic.registrationTransform()
         if transformNode is not None:
             self.logic.setHandlesVisible(transformNode, False)
+        # The reading layout shown already, else (or when opened from Castor) the default one: the dual monitor
+        # layout with a second screen
         layoutID = views.currentLayout()
-        self.setCompareLayout(layoutID if layoutID in COMPARE_LAYOUT_IDS else COMPARE_DEFAULT_LAYOUT_ID)
+        if getattr(self, "_acceptWithDefaultLayout", False) or layoutID not in COMPARE_LAYOUT_IDS:
+            layoutID = defaultCompareLayoutID()
+        self.setCompareLayout(layoutID)
         slicer.util.showStatusMessage("EponaCompare: registration accepted; time point 1 top row, time point 2 "
                                       "bottom row", 5000)
 

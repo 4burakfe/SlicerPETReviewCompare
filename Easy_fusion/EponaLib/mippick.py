@@ -258,6 +258,15 @@ class MipClickPlacer:
         layoutManager = slicer.app.layoutManager()
         if layoutManager is None:
             return
+        liveKeys = set()
+        for index in range(layoutManager.threeDViewCount):
+            widget = layoutManager.threeDWidget(index)
+            viewNode = widget.mrmlViewNode() if widget is not None else None
+            if viewNode is not None:
+                liveKeys.add(viewNode.GetID())
+        # 3D views that no longer exist: their observers go, so their interactor (and render window) can be freed
+        for key in [key for key in self.installed if key not in liveKeys]:
+            self._remove(key)
         for index in range(layoutManager.threeDViewCount):
             widget = layoutManager.threeDWidget(index)
             viewNode = widget.mrmlViewNode() if widget is not None else None

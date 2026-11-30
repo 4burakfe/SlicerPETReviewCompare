@@ -10,7 +10,7 @@ import qt
 import slicer
 import vtk
 
-from .layouts import fieldOfViewForTarget
+from .layouts import COMPARE_PET_ONLY_ATTRIBUTE, fieldOfViewForTarget, PET_ONLY_SOURCE_ROLE, PET_ONLY_VOLUME_ATTRIBUTE
 
 
 # PET window/level is kept identical between the fusion PET and its PET-only (inverted grey) twin.
@@ -40,6 +40,31 @@ def unbindWindowLevelSync():
             pass
     state["tags"] = []
     state["nodes"] = None
+
+
+def releaseOrphanPetOnlyTwins():
+    """
+    Remove PET-only twins (Epona's and Compare's) whose source PET is no longer in the scene. A twin shares the
+    PET's voxel array, so without this a PET deleted in the Data module (or by Castor) stayed in memory until the
+    scene was closed. Returns the number of twins removed.
+    """
+    scene = slicer.mrmlScene
+    removed = 0
+    for node in list(slicer.util.getNodesByClass("vtkMRMLScalarVolumeNode")):
+        if not (node.GetAttribute(PET_ONLY_VOLUME_ATTRIBUTE) or node.GetAttribute(COMPARE_PET_ONLY_ATTRIBUTE)):
+            continue
+        sourceID = node.GetNodeReferenceID(PET_ONLY_SOURCE_ROLE)
+        if sourceID and scene.GetNodeByID(sourceID) is not None:
+            continue
+        displayNode = node.GetDisplayNode()
+        state = _windowLevelSync
+        if displayNode is not None and state["nodes"] is not None and any(n is displayNode for n in state["nodes"]):
+            unbindWindowLevelSync()
+        scene.RemoveNode(node)
+        if displayNode is not None and displayNode.GetScene() is not None:
+            scene.RemoveNode(displayNode)
+        removed += 1
+    return removed
 
 
 def _syncWindowLevel(source, target):
@@ -235,7 +260,9 @@ class SliceGeometrySync:
 
     def setGroups(self, groups):
         """groups: lists of slice nodes that move together. The first node of each group is the reference."""
+        paused = self.paused   # a resize in progress stays paused (clear() resets it)
         self.clear()
+        self.paused = paused
         self.groups = [list(group) for group in groups if len(group) > 1]
         for group in self.groups:
             for node in group:
@@ -281,11 +308,49 @@ class SliceGeometrySync:
 
 
 def fitSliceKeepingPosition(sliceLogic, keepSlicePosition=True):
-    """FitSliceToAll (centres the slice in the volumes and zooms to fit), optionally back on the same slice."""
+    """FitSliceToAll (centres the view on the volumes and zooms to fit), optionally back on the same slice. The
+    slice then goes through the centre of the view's image (the SPECT/PET of a fusion view); a kept slice only when
+    it lies outside that image."""
     offset = sliceLogic.GetSliceOffset() if keepSlicePosition else None
     sliceLogic.FitSliceToAll()
     if offset is not None:
         sliceLogic.SetSliceOffset(offset)
+    try:
+        centerSliceOnVolume(sliceLogic.GetSliceNode(), sliceImageVolume(sliceLogic), onlyIfOutside=keepSlicePosition)
+    except Exception:
+        logging.debug("Epona: could not centre the slice on the image", exc_info=True)
+
+
+def sliceImageVolume(sliceLogic):
+    """The image a slice view is about: its foreground (the SPECT/PET over the CT/MR of a fusion view), else its
+    background volume."""
+    for layer in (sliceLogic.GetForegroundLayer(), sliceLogic.GetBackgroundLayer()):
+        volume = layer.GetVolumeNode() if layer is not None else None
+        if volume is not None and volume.GetImageData() is not None:
+            return volume
+    return None
+
+
+def centerSliceOnVolume(sliceNode, volumeNode, onlyIfOutside=False):
+    """Move the slice (along its normal, the view is not panned) to the centre of volumeNode. onlyIfOutside: only
+    when the slice misses the volume. Returns True when the slice was moved."""
+    if sliceNode is None or volumeNode is None:
+        return False
+    bounds = [0.0] * 6
+    volumeNode.GetRASBounds(bounds)
+    if bounds[1] < bounds[0]:
+        return False
+    sliceToRAS = sliceNode.GetSliceToRAS()
+    if onlyIfOutside:
+        normal = [sliceToRAS.GetElement(i, 2) for i in range(3)]
+        offset = sum(sliceToRAS.GetElement(i, 3) * normal[i] for i in range(3))
+        along = [x * normal[0] + y * normal[1] + z * normal[2]
+                 for x in bounds[0:2] for y in bounds[2:4] for z in bounds[4:6]]
+        if min(along) - 0.5 <= offset <= max(along) + 0.5:
+            return False
+    sliceNode.JumpSliceByOffsetting((bounds[0] + bounds[1]) / 2.0, (bounds[2] + bounds[3]) / 2.0,
+                                    (bounds[4] + bounds[5]) / 2.0)
+    return True
 
 
 def useSmallestOrientationMarker(viewNode):

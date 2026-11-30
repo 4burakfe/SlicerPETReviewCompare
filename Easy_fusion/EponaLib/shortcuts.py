@@ -69,6 +69,7 @@ def _removeHandler(owner, keyCode):
         try:
             shortcut.setEnabled(False)
             shortcut.setParent(None)
+            shortcut.deleteLater()
         except Exception:
             pass
         del registry[keyCode]

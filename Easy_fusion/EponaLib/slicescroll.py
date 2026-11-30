@@ -172,7 +172,11 @@ class LeftDragSliceScroll:
         layoutManager = slicer.app.layoutManager()
         if layoutManager is None:
             return
-        for name in layoutManager.sliceViewNames():
+        # Views that no longer exist: their observers go, so their interactor (and render window) can be freed
+        liveNames = set(layoutManager.sliceViewNames())
+        for name in [name for name in self.installed if name not in liveNames]:
+            self._remove(name)
+        for name in liveNames:
             sliceWidget = layoutManager.sliceWidget(name)
             if sliceWidget is None:
                 continue

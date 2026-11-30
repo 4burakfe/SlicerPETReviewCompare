@@ -32,6 +32,7 @@ from EponaLib.layouts import (  # noqa: F401
     LAYOUT_DUAL_MONITOR_ID, LAYOUT_FOUR_UP_ID, LAYOUT_TWO_BY_TWO_ID, PET_ONLY_DISPLAY_ID,
     isCompareView, PET_ONLY_SOURCE_ROLE, PET_ONLY_VOLUME_ATTRIBUTE, PET_ONLY_VOLUME_ID, secondaryScreen,
     showOnSecondScreen, SINGLE_SCREEN_FALLBACK_LAYOUT_ID, SLICE_VIEW_ROLES, mipParallelScale, rasExtents,
+    COMPARE_DUAL_MONITOR_LAYOUT_IDS, defaultReviewLayoutID, leaveDualMonitorLayout,
 )
 from EponaLib.shortcuts import (  # noqa: F401
     RoiKeyEditor, registerRoiShortcut, registerShortcut, roiKeyLabel, unregisterShortcuts, viewUnderCursor,
@@ -55,6 +56,7 @@ from EponaLib.display import (  # noqa: F401
     findColorNode, hotIronRGB, repairCustomColorNodes, setColorLegendsEnabled, showColorLegend, sliceNodeIDs,
     fitSliceKeepingPosition, mipGreyRange, setMipTransferFunctions, SliceGeometrySync, SliceViewResizeWatcher,
     syncSliceViewSize, TOOLBAR_HIDDEN_COLOR_MAPS, unbindWindowLevelSync, useSmallestOrientationMarker,
+    releaseOrphanPetOnlyTwins,
 )
 from EponaLib.roi import (  # noqa: F401
     DEFAULT_ABSOLUTE_THRESHOLD, DEFAULT_RELATIVE_THRESHOLD, DEFAULT_ROI_LABEL_FIELDS, DEFAULT_ROI_RADIUS_MM,
@@ -230,16 +232,25 @@ def registerSceneObservers():
     if _sceneObserverTags:
         return
     scene = slicer.mrmlScene
+    # A developer Reload of this file starts with an empty list: the old copy's observers are removed first
+    for tag in getattr(slicer.modules, "_eponaSceneObserverTags", None) or []:
+        scene.RemoveObserver(tag)
     for eventName, handler in (("StartCloseEvent", _onSceneStartClose),
+                               ("EndCloseEvent", _onSceneEndClose),
                                ("StartImportEvent", _onSceneStartImport),
                                ("EndImportEvent", _onSceneEndImport),
                                ("StartSaveEvent", _onSceneStartSave),
-                               ("EndSaveEvent", _onSceneEndSave)):
+                               ("EndSaveEvent", _onSceneEndSave),
+                               ("NodeRemovedEvent", _onSceneNodeRemoved)):
         event = getattr(slicer.vtkMRMLScene, eventName, None)
         if event is None:
             logging.warning(f"EasyFusion: this Slicer has no vtkMRMLScene.{eventName}")
             continue
         _sceneObserverTags.append(scene.AddObserver(event, handler))
+    try:
+        slicer.modules._eponaSceneObserverTags = list(_sceneObserverTags)
+    except Exception:
+        pass
     try:
         # Single screen: a restored dual monitor layout must not build the Monitor 2 window, even for a moment
         Easy_fusionLogic.ensureLayoutsRegistered(singleScreenSafe=not hasMultipleScreens())
@@ -250,8 +261,47 @@ def registerSceneObservers():
         logging.exception("EasyFusion: could not register layouts")
 
 
+_orphanTwinCheck = {"pending": False}
+
+
+def _onSceneNodeRemoved(caller, event):
+    # A removed PET leaves its PET-only twin (Epona / Compare) holding the PET's voxels: checked once per batch of
+    # removals, from the event loop (never inside the scene notification). A closing scene removes the twins itself.
+    if _orphanTwinCheck["pending"] or slicer.mrmlScene.IsClosing():
+        return
+    _orphanTwinCheck["pending"] = True
+    qt.QTimer.singleShot(0, _releaseOrphanTwins)
+
+
+def _releaseOrphanTwins():
+    _orphanTwinCheck["pending"] = False
+    if sceneIsBusy():
+        return
+    try:
+        if releaseOrphanPetOnlyTwins():
+            logging.info("Epona: the PET-only view volume of a removed PET was removed (its memory is freed)")
+    except Exception:
+        logging.exception("Epona: could not remove the PET-only view volume of a removed PET")
+
+
 def _onSceneStartClose(caller, event):
     unbindWindowLevelSync()
+
+
+def _onSceneEndClose(caller, event):
+    # The case is closed: the Monitor 2 window of an Epona / Compare dual monitor layout goes too (after Slicer's
+    # own close handling). The next Go / Accept / Castor handoff builds the dual monitor layout again.
+    qt.QTimer.singleShot(0, _leaveDualMonitorLayoutAfterClose)
+
+
+def _leaveDualMonitorLayoutAfterClose():
+    if sceneIsBusy():
+        return   # a scene is being loaded right after the close: its own layout is kept
+    try:
+        if leaveDualMonitorLayout(DUAL_MONITOR_LAYOUT_IDS + COMPARE_DUAL_MONITOR_LAYOUT_IDS):
+            logging.info("Epona: scene closed, dual monitor layout and its Monitor 2 window closed")
+    except Exception:
+        logging.exception("Epona: could not close the Monitor 2 window after the scene was closed")
 
 
 def _onSceneStartImport(caller, event):
@@ -1224,10 +1274,13 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         pet, ct = self.inputVolumeSelector.currentNode(), self.inputVolumeSelectorCT.currentNode()
         if pet is None or ct is None or pet is ct:
             return
+        self._goWithDefaultLayout = True   # opened from Castor: always the default layout (not e.g. Four-Up)
         try:
             self.DoFusion()
         except Exception:
             logging.exception("EasyFusion: automatic Go after the Castor handoff failed")
+        finally:
+            self._goWithDefaultLayout = False
 
     # --- module panel width ----------------------------------------------------------------------------------
     # At most 600 px while this module is shown. Applied again shortly after entering and after a handoff / view
@@ -1505,12 +1558,19 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if ctNode.GetDisplayNode() is None:
             ctNode.CreateDefaultDisplayNodes()
 
-        # Not in one of the EasyFusion layouts (e.g. Slicer's conventional layout): use CT | Fusion | PET + 3D
+        # Not in one of the EasyFusion layouts (e.g. Slicer's conventional layout), or opened from Castor: the
+        # default layout, CT | Fusion | PET + 3D, or with a second screen its dual monitor layout
         layoutManager = slicer.app.layoutManager()
-        switchedLayout = layoutManager is not None and layoutManager.layout not in EASYFUSION_LAYOUT_IDS
-        if switchedLayout:
+        switchedLayout = False
+        if layoutManager is not None and (getattr(self, "_goWithDefaultLayout", False)
+                                          or layoutManager.layout not in EASYFUSION_LAYOUT_IDS):
+            targetLayout = defaultReviewLayoutID()
             self.logic.ensureLayoutsRegistered()
-            layoutManager.setLayout(GO_DEFAULT_LAYOUT_ID)
+            if layoutManager.layout != targetLayout:
+                layoutManager.setLayout(targetLayout)
+                switchedLayout = True
+            if targetLayout in DUAL_MONITOR_LAYOUT_IDS:
+                qt.QTimer.singleShot(DUAL_MONITOR_PLACE_DELAY_MS, self.logic.placeSecondaryViewportWindow)
 
         petDisplayNode = petNode.GetDisplayNode()
         petDisplayNode.SetInterpolate(True)
@@ -2957,6 +3017,7 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         box.exec_()
         clicked = box.clickedButton()
         role = box.buttonRole(clicked) if clicked is not None else None
+        box.deleteLater()   # parented to the main window: otherwise one message box is kept per filter run
         if role == qt.QMessageBox.AcceptRole:
             return "apply"
         if role == qt.QMessageBox.ActionRole:

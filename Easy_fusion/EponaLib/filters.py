@@ -982,14 +982,24 @@ class Easy_fusionFilterLogic:
 
             report("Creating the filtered volume…")
             outputNode = scene.AddNewNodeByClass("vtkMRMLScalarVolumeNode", outputName)
-            outputNode.CopyOrientation(gridNode)
-            slicer.util.updateVolumeFromArray(outputNode, result)
-            # Same local coordinates as the original, so it belongs under the same (e.g. registration) transform
-            outputNode.SetAndObserveTransformNodeID(originalNode.GetTransformNodeID())
-            outputNode.CreateDefaultDisplayNodes()
-            self._recordProvenance(outputNode, originalNode, modelPath)
-            if originalNode is not sourceNode:
-                outputNode.SetAttribute(FILTER_CROPPED_ATTRIBUTE, "1")
+            try:
+                outputNode.CopyOrientation(gridNode)
+                slicer.util.updateVolumeFromArray(outputNode, result)
+                # Same local coordinates as the original, so it belongs under the same (e.g. registration) transform
+                outputNode.SetAndObserveTransformNodeID(originalNode.GetTransformNodeID())
+                outputNode.CreateDefaultDisplayNodes()
+                self._recordProvenance(outputNode, originalNode, modelPath)
+                if originalNode is not sourceNode:
+                    outputNode.SetAttribute(FILTER_CROPPED_ATTRIBUTE, "1")
+            except Exception:
+                # e.g. out of memory while copying the result: the panel says "Nothing was added", so nothing stays
+                if scene.IsNodePresent(outputNode):
+                    for i in range(outputNode.GetNumberOfDisplayNodes()):
+                        displayNode = outputNode.GetNthDisplayNode(i)
+                        if displayNode is not None and displayNode.GetScene() is not None:
+                            scene.RemoveNode(displayNode)
+                    scene.RemoveNode(outputNode)
+                raise
             return outputNode, deviceText, time.time() - startTime
         finally:
             if scratchNode is not None and scene.IsNodePresent(scratchNode):

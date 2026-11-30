@@ -21,6 +21,11 @@ CUSTOM_LAYOUT_IDS = (LAYOUT_AXIAL_FOUR_UP_ID, LAYOUT_TWO_BY_TWO_ID, LAYOUT_CT_FU
 # GO_DEFAULT_LAYOUT_ID first.
 EASYFUSION_LAYOUT_IDS = (LAYOUT_FOUR_UP_ID,) + CUSTOM_LAYOUT_IDS
 GO_DEFAULT_LAYOUT_ID = LAYOUT_CT_FUSION_PET_3D_ID
+# With two screens Go (and a Castor handoff) uses this dual monitor layout instead (see defaultReviewLayoutID)
+GO_DEFAULT_DUAL_MONITOR_LAYOUT_ID = LAYOUT_DUAL_MONITOR_FUSION_MIDDLE_ID
+# A scene closed while a dual monitor layout (Epona or Compare) is shown: Slicer's conventional layout, so the
+# Monitor 2 window closes too. Not an Epona layout, so the next Go / Accept picks the default layout again.
+SCENE_CLOSED_LAYOUT_ID = 2         # vtkMRMLLayoutNode::SlicerLayoutConventionalView
 # Compare module: TP1 on TP2 registration check, one row of axial | coronal | sagittal (Red, Green, Yellow).
 # Not an Epona layout: Epona's "Go" switches away from it.
 LAYOUT_REGISTRATION_ID = 7511
@@ -180,10 +185,38 @@ def showOnSecondScreen(window):
         return
     onSecondScreen = screen.geometry.contains(window.frameGeometry.center())
     if not onSecondScreen:
-        window.setGeometry(screen.availableGeometry)   # on the second screen first, then maximized there
+        # A maximized window ignores setGeometry (it stayed maximized on the main screen): normal size first, then
+        # moved to the second screen, then maximized there
+        if window.isMaximized() or window.isFullScreen():
+            window.showNormal()
+        try:
+            window.winId()   # the native window exists, so its screen can be set
+            handle = window.windowHandle()
+            if handle is not None and handle.screen() != screen:
+                handle.setScreen(screen)
+        except Exception:
+            logging.debug("Epona: could not set the screen of the Monitor 2 window", exc_info=True)
+        window.setGeometry(screen.availableGeometry)
     if not (onSecondScreen and window.isMaximized() and window.visible):
         window.showMaximized()
     window.raise_()
+
+
+def defaultReviewLayoutID():
+    """The layout of Go and of a Castor handoff: dual monitor (CT | fusion | PET on monitor 1; MIP, coronal fusion
+    and coronal CT on monitor 2) when a second screen is connected, else CT | fusion | PET + 3D."""
+    return GO_DEFAULT_DUAL_MONITOR_LAYOUT_ID if hasMultipleScreens() else GO_DEFAULT_LAYOUT_ID
+
+
+def leaveDualMonitorLayout(layoutIDs):
+    """After a scene close: when one of these dual monitor layouts is shown, switch to SCENE_CLOSED_LAYOUT_ID (the
+    layout manager hides the Monitor 2 window). The next case builds the dual monitor layout and its window again.
+    Returns True when the layout was switched."""
+    layoutManager = slicer.app.layoutManager()
+    if layoutManager is None or layoutManager.layout not in layoutIDs:
+        return False
+    layoutManager.setLayout(SCENE_CLOSED_LAYOUT_ID)
+    return True
 
 
 def buildLayoutDescriptions(singleScreenSafe=False):
@@ -261,6 +294,12 @@ COMPARE_DUAL_MONITOR_LAYOUT_IDS = (LAYOUT_COMPARE_DUAL_MONITOR_ID,)
 COMPARE_DEFAULT_LAYOUT_ID = LAYOUT_COMPARE_AXIAL_CT_ID
 COMPARE_DUAL_MONITOR_WINDOW_TITLE = "Epona Compare - Monitor 2"
 COMPARE_PET_ONLY_ATTRIBUTE = "EponaCompare.PETOnlyTwin"   # "1" / "2": inverted-grey twin of that time point's PET
+
+
+def defaultCompareLayoutID():
+    """The reading layout after Accept (and a Castor handoff): the dual monitor layout when a second screen is
+    connected, else axial fusion | axial CT | MIP."""
+    return LAYOUT_COMPARE_DUAL_MONITOR_ID if hasMultipleScreens() else COMPARE_DEFAULT_LAYOUT_ID
 
 
 def isCompareView(name):
