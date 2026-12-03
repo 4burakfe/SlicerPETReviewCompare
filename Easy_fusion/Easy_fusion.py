@@ -35,11 +35,14 @@ from EponaLib.layouts import (  # noqa: F401
     COMPARE_DUAL_MONITOR_LAYOUT_IDS, defaultReviewLayoutID, leaveDualMonitorLayout,
 )
 from EponaLib.shortcuts import (  # noqa: F401
-    RoiKeyEditor, registerRoiShortcut, registerShortcut, roiKeyLabel, unregisterShortcuts, viewUnderCursor,
+    RoiKeyEditor, registerRoiShortcut, registerShortcut, roiKeyIs, roiKeyLabel, unregisterShortcut,
+    unregisterShortcuts, viewUnderCursor,
 )
 from EponaLib import slicescroll  # noqa: E402
 from EponaLib import mippick  # noqa: E402
-from EponaLib.measure import RulerTool  # noqa: F401
+from EponaLib.measure import (  # noqa: F401
+    deleteHoveredMarkupsPoint, rulerNodes, RulerTool, RULER_SHORTCUT_KEY,
+)
 from EponaLib.toolbar import (  # noqa: F401
     CT_PRESET_ICONS, EponaToolBar, isToolbarEnabled, LAYOUT_ICONS, MRI_PRESET_ICONS, PERCENT_PRESET_ICONS,
     limitPanelWidth, restorePanelWidth, richToolTip, SUV_PRESET_ICONS, TOOLBAR_SELECTOR_WIDTH,
@@ -153,6 +156,9 @@ MIP_RAYCAST_TECHNIQUE = 2   # vtkMRMLViewNode::MaximumIntensityProjection
 MIP_DISPLAY_ATTRIBUTE = "EasyFusion.MIPDisplay"
 FOREIGN_MIP_ATTRIBUTES = ("LSFcalc.MIPDisplay", "EponaCompare.MIPDisplay")
 MODULE_SHORTCUT_OWNER = "Easy_fusion"
+DELETE_KEY_HINT = ("Delete key: removes the ROI or ruler line under the mouse, otherwise the selected one. A new ROI "
+                   "or ruler line is selected as soon as it is placed; click a table row or a line to select "
+                   "another. D: measure a distance (ruler).")
 FOREIGN_DISPLAY_CLASSES = ("vtkMRMLVolumeRenderingDisplayNode", "vtkMRMLModelDisplayNode",
                            "vtkMRMLSegmentationDisplayNode")
 
@@ -444,6 +450,7 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             "Epona", "SUV", self.onRoiNodeModified, roleAttributes=ROI_SET_ROLE_ATTRIBUTES,
             petReferenceRole=ROI_PET_REFERENCE_ROLE, segmentationPetRole=ROI_SEGMENTATION_PET_ROLE,
             followPetTransform=False)
+        self._lastPicked = None          # "roi" / "ruler": what was placed or clicked last (the Delete key removes it)
         self._suppressInputUpdate = 0    # > 0 while the panel itself sets the volume selectors
         self._mriSample = (None, None)   # ((node ID, image MTime), tissue sample) for the MRI presets
         self._roiTableRows = []          # rows currently shown in the ROI table (for the TSV export)
@@ -688,8 +695,7 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                                   lambda axis=axis: self.rotateMIPToViewAxis(axis))
         # Distance ruler: for looking only, the lines never go into the ROI table
         toolbar.addSeparator()
-        self.ruler = RulerTool()
-        toolbar.addRulerButton(self.ruler)
+        toolbar.addRulerButton(self.rulerTool())
         toolbar.addWindowButtons()
         self.syncToolbar()
 
@@ -1034,6 +1040,11 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         roiButtonsLayout.addWidget(self.deleteRoiButton)
         roiButtonsLayout.addWidget(self.clearRoisButton)
         measurementLayout.addRow(roiButtonsLayout)
+        self.deleteRoiButton.setToolTip("Delete the ROI selected in the table. Faster: press Delete (see below).")
+        deleteHint = qt.QLabel(DELETE_KEY_HINT)
+        deleteHint.wordWrap = True
+        deleteHint.setStyleSheet("color: gray;")
+        measurementLayout.addRow(deleteHint)
 
         self.roiKeyEditor = RoiKeyEditor()
         measurementLayout.addRow("ROI key:", self.roiKeyEditor.widget)
@@ -1320,9 +1331,11 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.updateToolbarButton()
         if hasattr(self, "filterModelSelector") and not self._filterRunning:
             self.refreshFilterModels()  # models may have been added to the folder in the meantime
+        self.takeEditKeys()
 
     def exit(self):
         self._panelLimitActive = False
+        self.releaseEditKeys()
         restorePanelWidth(MODULE_SHORTCUT_OWNER)
         slicescroll.instance().release(MODULE_SHORTCUT_OWNER)   # Slicer's own left drag outside the module
         mippick.instance().release(MODULE_SHORTCUT_OWNER)
@@ -2244,6 +2257,7 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.syncThresholdControls(rows, selectedID)
         self.updateRoiEditTarget()
         if result["newRoiCenter"] is not None:
+            self.roiPicked()   # the new ROI is selected in the table: Delete removes it
             self.jumpSliceViewsTo(result["newRoiCenter"])
 
     @staticmethod
@@ -2312,7 +2326,76 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         item = self.roiTable.item(selectedRows[0].row(), 0)
         return item.data(qt.Qt.UserRole) if item is not None else None
 
+    # --- Delete and D keys (only while Epona is shown) --------------------------------------------------------
+
+    def rulerTool(self):
+        """The distance ruler (made here when the toolbar is off, so the D key still works)."""
+        if getattr(self, "ruler", None) is None:
+            self.ruler = RulerTool()
+        self.ruler.onSelected = self.onRulerSelected
+        return self.ruler
+
+    def takeEditKeys(self):
+        try:
+            registerShortcut(MODULE_SHORTCUT_OWNER, qt.Qt.Key_Delete, self.onDeleteKey)
+            if not roiKeyIs(RULER_SHORTCUT_KEY):   # an older saved ROI key D keeps working as the ROI key
+                registerShortcut(MODULE_SHORTCUT_OWNER, getattr(qt.Qt, f"Key_{RULER_SHORTCUT_KEY}"), self.onRulerKey)
+            self.rulerTool().watchLines()
+        except Exception:
+            logging.exception("EasyFusion: could not set up the Delete / D keys")
+
+    def releaseEditKeys(self):
+        for keyCode in (qt.Qt.Key_Delete, getattr(qt.Qt, f"Key_{RULER_SHORTCUT_KEY}")):
+            unregisterShortcut(MODULE_SHORTCUT_OWNER, keyCode)
+
+    def onRulerKey(self):
+        self.rulerTool().toggle()
+
+    def onRulerSelected(self, node):
+        """A ruler line was finished or clicked: it is what Delete removes now (not an ROI)."""
+        self._lastPicked = "ruler"
+        if hasattr(self, "roiTable") and self.roiTable.selectionModel().selectedRows():
+            wasBlocked = self.roiTable.blockSignals(True)
+            self.roiTable.clearSelection()
+            self.roiTable.blockSignals(wasBlocked)
+            self.updateRoiEditTarget()
+
+    def roiPicked(self):
+        """An ROI was placed or chosen in the table: it is what Delete removes now (not a ruler line)."""
+        self._lastPicked = "roi"
+        if getattr(self, "ruler", None) is not None:
+            self.ruler.clearSelection()
+
+    def onDeleteKey(self):
+        """
+        Delete: the ruler line (both ends) or the ROI under the mouse; else the selected one, i.e. the one placed or
+        clicked last. Any other markups point under the mouse is removed as Slicer itself would.
+        """
+        ruler = self.rulerTool()
+        hovered = ruler.hoveredNode()
+        if hovered is not None:
+            ruler.deleteNode(hovered)
+            return
+        roiID = self.roiSet.hoveredRoiID()
+        if roiID is not None:
+            self.roiSet.removeRoi(roiID)
+            self.scheduleRoiUpdate()
+            return
+        if deleteHoveredMarkupsPoint(self.roiSet.markupsNodes() + rulerNodes()):
+            return
+        if self._lastPicked == "ruler" and ruler.deleteSelected():
+            return
+        if self.selectedRoiPointID() is not None:
+            self.onDeleteSelectedRoi()
+            return
+        if ruler.deleteSelected():
+            return
+        slicer.util.showStatusMessage("Delete: nothing selected. Hover an ROI or ruler line, or select one first.",
+                                      4000)
+
     def onRoiSelectionChanged(self):
+        if self.selectedRoiPointID() is not None:
+            self.roiPicked()
         self.updateRoiEditTarget()
         node = self.roiSet.roiNode
         pointID = self.selectedRoiPointID()

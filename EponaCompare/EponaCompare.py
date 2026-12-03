@@ -30,7 +30,9 @@ from EponaLib.display import (  # noqa: E402
     colorLegendsEnabled, setColorLegendsEnabled, showColorLegend, SliceGeometrySync, SliceViewResizeWatcher,
     sliceNodeIDs, TOOLBAR_HIDDEN_COLOR_MAPS, useSmallestOrientationMarker, WindowLevelLink,
 )
-from EponaLib.measure import RulerTool  # noqa: E402
+from EponaLib.measure import (  # noqa: E402
+    deleteHoveredMarkupsPoint, rulerNodes, RulerTool, RULER_SHORTCUT_KEY,
+)
 from EponaLib.overlays import MipRoiOverlay, SliceWindowInfoOverlay  # noqa: E402
 from EponaLib.roi import (  # noqa: E402
     DEFAULT_ABSOLUTE_THRESHOLD, DEFAULT_RELATIVE_THRESHOLD, DEFAULT_ROI_RADIUS_MM,
@@ -40,7 +42,8 @@ from EponaLib.roi import (  # noqa: E402
 from EponaLib.roiset import SphereRoiSet  # noqa: E402
 from EponaLib.scene import runWhenSceneSettled, sceneIsBusy  # noqa: E402
 from EponaLib.shortcuts import (  # noqa: E402
-    RoiKeyEditor, registerRoiShortcut, registerShortcut, roiKeyLabel, unregisterShortcuts, viewUnderCursor,
+    RoiKeyEditor, registerRoiShortcut, registerShortcut, roiKeyIs, roiKeyLabel, unregisterShortcut,
+    unregisterShortcuts, viewUnderCursor,
 )
 from EponaLib import slicescroll  # noqa: E402
 from EponaLib import mippick  # noqa: E402
@@ -121,6 +124,9 @@ COMPARE_LAYOUT_BUTTONS = [
      f"{ROWS_TIP}\nColumns: axial fusion | MIP, two large views per study"),
 ]
 ROI_UPDATE_DELAY_MS = 30
+DELETE_KEY_HINT = ("Delete key: removes the ROI or ruler line under the mouse, otherwise the selected one. A new ROI "
+                   "or ruler line is selected as soon as it is placed; click a table row or a line to select "
+                   "another. D: measure a distance (ruler).")
 SELECTOR_REFRESH_DELAY_MS = 150
 ROI_POINT_COLORS = {1: (0.36, 0.61, 0.84), 2: (0.91, 0.59, 0.18)}   # time point colors (as the view bars)
 # Module-level so a reloaded panel (or a scene loaded before the panel was opened) reuses them
@@ -289,6 +295,7 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.exportButtons = {}
         self.mipOverlays = {}
         self._roiRows = {1: [], 2: []}
+        self._lastPicked = None   # "roi" / "ruler": what was placed or clicked last (the Delete key removes it)
         self._roiUnits = {1: "", 2: ""}
         self._relativeThreshold = DEFAULT_RELATIVE_THRESHOLD
         self._absoluteThreshold = DEFAULT_ABSOLUTE_THRESHOLD
@@ -528,9 +535,11 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 logging.exception("EponaCompare: could not update the toolbar")
             self.toolbar.enter()   # always: the toolbar must know the module is shown
         self.updateToolbarButton()
+        self.takeEditKeys()
 
     def exit(self):
         self._panelLimitActive = False
+        self.releaseEditKeys()
         restorePanelWidth(MODULE_NAME)
         slicescroll.instance().release(MODULE_NAME)   # Slicer's own left drag outside the module
         mippick.instance().release(MODULE_NAME)
@@ -1042,8 +1051,7 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                                   lambda axis=axis: self.onQuickView(axis))
         # Distance ruler: for looking only, the lines never go into the ROI tables
         toolbar.addSeparator()
-        self.ruler = RulerTool()
-        toolbar.addRulerButton(self.ruler)
+        toolbar.addRulerButton(self.rulerTool())
         toolbar.addWindowButtons()
         self.syncToolbar()
 
@@ -1443,6 +1451,12 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         for widget in (self.placeRoiButton, self.deleteRoiButton, self.clearRoisButton):
             buttons.addWidget(widget)
         form.addRow(buttons)
+        self.deleteRoiButton.setToolTip("Delete the ROI selected in the table of the tab shown. Faster: press Delete "
+                                        "(see below).")
+        deleteHint = qt.QLabel(DELETE_KEY_HINT)
+        deleteHint.wordWrap = True
+        deleteHint.setStyleSheet("color: gray;")
+        form.addRow(deleteHint)
         self.roiKeyEditor = RoiKeyEditor()
         form.addRow("ROI key:", self.roiKeyEditor.widget)
         self.onRoiKeyChanged(roiKeyLabel())
@@ -1590,6 +1604,7 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             except Exception:
                 logging.exception("EponaCompare: could not update the MIP overlay")
             if result["newRoiCenter"] is not None:
+                self.roiPicked()   # the new ROI is selected in its table: Delete removes it
                 activeTimePoint = timePoint
                 self.roiTabs.setCurrentIndex(timePoint - 1)
                 self.jumpSliceViewsTo(result["newRoiCenter"])
@@ -1699,7 +1714,79 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if mode != currentMode or abs(value - currentValue) > 1e-6:
             self.setThresholdControls(mode, value)
 
+    # --- Delete and D keys (only while the module is shown) ---------------------------------------------------
+
+    def rulerTool(self):
+        """The distance ruler (made here when the toolbar is off, so the D key still works)."""
+        if getattr(self, "ruler", None) is None:
+            self.ruler = RulerTool()
+        self.ruler.onSelected = self.onRulerSelected
+        return self.ruler
+
+    def takeEditKeys(self):
+        try:
+            registerShortcut(MODULE_NAME, qt.Qt.Key_Delete, self.onDeleteKey)
+            if not roiKeyIs(RULER_SHORTCUT_KEY):   # an older saved ROI key D keeps working as the ROI key
+                registerShortcut(MODULE_NAME, getattr(qt.Qt, f"Key_{RULER_SHORTCUT_KEY}"), self.onRulerKey)
+            self.rulerTool().watchLines()
+        except Exception:
+            logging.exception("EponaCompare: could not set up the Delete / D keys")
+
+    def releaseEditKeys(self):
+        for keyCode in (qt.Qt.Key_Delete, getattr(qt.Qt, f"Key_{RULER_SHORTCUT_KEY}")):
+            unregisterShortcut(MODULE_NAME, keyCode)
+
+    def onRulerKey(self):
+        self.rulerTool().toggle()
+
+    def onRulerSelected(self, node):
+        """A ruler line was finished or clicked: it is what Delete removes now (not an ROI)."""
+        self._lastPicked = "ruler"
+        for table in self.roiTables.values():
+            if table.selectionModel().selectedRows():
+                wasBlocked = table.blockSignals(True)
+                table.clearSelection()
+                table.blockSignals(wasBlocked)
+        self.updateRoiEditTarget()
+
+    def roiPicked(self):
+        """An ROI was placed or chosen in a table: it is what Delete removes now (not a ruler line)."""
+        self._lastPicked = "roi"
+        if getattr(self, "ruler", None) is not None:
+            self.ruler.clearSelection()
+
+    def onDeleteKey(self):
+        """
+        Delete: the ruler line (both ends) or the ROI under the mouse (either time point); else the selected one,
+        i.e. the one placed or clicked last. Any other markups point under the mouse is removed as Slicer would.
+        """
+        ruler = self.rulerTool()
+        hovered = ruler.hoveredNode()
+        if hovered is not None:
+            ruler.deleteNode(hovered)
+            return
+        for timePoint in TIME_POINTS:
+            roiID = self.roiSets[timePoint].hoveredRoiID()
+            if roiID is not None:
+                self.roiSets[timePoint].removeRoi(roiID)
+                self.scheduleRoiUpdate()
+                return
+        ownNodes = [node for roiSet in self.roiSets.values() for node in roiSet.markupsNodes()] + rulerNodes()
+        if deleteHoveredMarkupsPoint(ownNodes):
+            return
+        if self._lastPicked == "ruler" and ruler.deleteSelected():
+            return
+        if self.selectedRoiPointID(self.activeTimePoint()) is not None:
+            self.onDeleteSelectedRoi()
+            return
+        if ruler.deleteSelected():
+            return
+        slicer.util.showStatusMessage("Delete: nothing selected. Hover an ROI or ruler line, or select one first.",
+                                      4000)
+
     def onRoiSelectionChanged(self, timePoint):
+        if self.selectedRoiPointID(timePoint) is not None:
+            self.roiPicked()
         self.updateRoiEditTarget()
         pointID = self.selectedRoiPointID(timePoint)
         node = self.roiSets[timePoint].roiNode

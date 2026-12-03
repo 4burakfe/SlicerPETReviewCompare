@@ -469,6 +469,36 @@ class CompareLayoutTest(unittest.TestCase):
         self.assertIsNone(layouts.compareViewTimePoint("Red"))
 
 
+@unittest.skipUnless(_STAND_INS, "uses the slicer stand-in")
+class HoverDeleteTest(unittest.TestCase):
+
+    def setUp(self):
+        import slicer
+        self.displayClass = slicer.vtkMRMLMarkupsDisplayNode
+        self.displayClass.ComponentNone, self.displayClass.ComponentControlPoint = 0, 1
+        self.displayClass.ComponentLine = 5
+
+    def _node(self, component, index, points=2):
+        node = mock.Mock()
+        node.GetNumberOfControlPoints.return_value = points
+        node.GetDisplayNode.return_value.GetActiveComponentType.return_value = component
+        node.GetDisplayNode.return_value.GetActiveComponentIndex.return_value = index
+        return node
+
+    def test_hovered_control_point(self):
+        self.assertEqual(measure.hoveredControlPoint(self._node(1, 1)), 1)
+        self.assertIsNone(measure.hoveredControlPoint(self._node(0, -1)))          # nothing under the mouse
+        self.assertIsNone(measure.hoveredControlPoint(self._node(1, 5)))           # stale index
+        self.assertIsNone(measure.hoveredControlPoint(self._node(5, -1)))          # line: not a point
+        self.assertEqual(measure.hoveredControlPoint(self._node(5, -1), ("ComponentControlPoint", "ComponentLine")),
+                         0)
+        self.assertIsNone(measure.hoveredControlPoint(None))
+
+    def test_ruler_key_is_reserved(self):
+        self.assertIn("D", shortcuts.usedKeys())
+        self.assertEqual(measure.RULER_SHORTCUT_KEY, "D")
+
+
 class MipZoomTest(unittest.TestCase):
 
     def test_keep_mip_zoom_copies_the_parallel_scale(self):

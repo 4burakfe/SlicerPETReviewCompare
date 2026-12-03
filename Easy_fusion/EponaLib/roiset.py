@@ -23,6 +23,7 @@ import vtk
 import slicer
 from slicer.util import VTKObservationMixin
 
+from .measure import hoveredControlPoint
 from .roi import (
     _distance, DEFAULT_RELATIVE_THRESHOLD, formatRoiLabel, formatRoiThreshold, HANDLE_DIRECTIONS,
     LABEL_ANCHOR_DIRECTIONS, labelAnchorPosition, parseHandleDescription, parseRoiColor, parseRoiThreshold,
@@ -413,6 +414,27 @@ class SphereRoiSet(VTKObservationMixin):
             displayNode.SetViewNodeIDs(self.viewNodeIDs)
 
     # --- update ------------------------------------------------------------------------------------------
+
+    def markupsNodes(self):
+        """This set's markups nodes (points, radius handles, labels) that exist."""
+        nodes = [self.roiNode, self.handlesNode, self._find(ROLE_LABELS)]
+        return [node for node in nodes if node is not None and slicer.mrmlScene.IsNodePresent(node)]
+
+    def hoveredRoiID(self):
+        """The ROI whose centre point or radius handle is under the mouse (Delete removes it), or None."""
+        node = self.roiNode
+        if node is not None and slicer.mrmlScene.IsNodePresent(node):
+            index = hoveredControlPoint(node)
+            if index is not None:
+                return node.GetNthControlPointID(index)
+        handles = self.handlesNode
+        if handles is not None and slicer.mrmlScene.IsNodePresent(handles):
+            index = hoveredControlPoint(handles)
+            if index is not None:
+                key = parseHandleDescription(handles.GetNthControlPointDescription(index))
+                if key is not None:
+                    return key[0]
+        return None
 
     def currentRois(self, defaultRadius):
         """(pointID, centre (world), radius) of every placed ROI, without measuring anything."""

@@ -356,8 +356,11 @@ class EponaToolBar:
         Distance ruler (EponaLib.measure.RulerTool): click = measure one distance (two clicks in a slice view), the
         button stays pressed while placing. The arrow next to it has "Delete all measurements".
         """
-        button = self.addButton("ruler", richToolTip("Measure distance",
-                                                     "Click the two ends in a slice view; Esc cancels.\n"
+        button = self.addButton("ruler", richToolTip("Measure distance (shortcut: D)",
+                                                     "Click the two ends in a slice view; Esc or D cancels.\n"
+                                                     "The new line is selected (bright yellow): Delete removes it.\n"
+                                                     "Click a line to select it; Delete with the mouse on a line "
+                                                     "removes that line.\n"
                                                      "Only for measuring: not added to the ROI tables.\n"
                                                      "Arrow: delete all measurements"),
                                 lambda: ruler.setPlacing(self._rulerButton.checked), GLYPH_ICON_SIZE, checkable=True)

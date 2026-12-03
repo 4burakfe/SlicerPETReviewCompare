@@ -20,6 +20,8 @@ _REGISTRY_ATTRIBUTE = "_eponaShortcutRegistry"
 _ROI_ATTRIBUTE = "_eponaRoiShortcut"
 
 SETTINGS_ROI_KEY = "Epona/RoiShortcut"     # application setting (qt.QSettings), shared by both modules
+# Keys the modules take while they are shown (registered on enter, removed on exit): never the ROI key
+EDIT_KEYS = {"D": "the Epona ruler", "Del": "deleting ROIs and ruler lines"}
 DEFAULT_ROI_KEY = "Insert"
 # Keys Slicer or the modules need for themselves (cancel placing, slice browsing, deleting a markup point)
 FORBIDDEN_ROI_KEYS = ("Esc", "Up", "Down", "Left", "Right", "PgUp", "PgDown", "Del", "Backspace", "Return",
@@ -52,6 +54,8 @@ def registerShortcut(owner, keyCode, callback, predicate=None):
         shortcut = qt.QShortcut(qt.QKeySequence(keyCode), mainWindow)
         shortcut.setContext(qt.Qt.ApplicationShortcut)
         shortcut.connect("activated()", lambda keyCode=keyCode: dispatchShortcut(keyCode))
+        shortcut.connect("activatedAmbiguously()", lambda keyCode=keyCode: logging.warning(
+            f"Epona: the shortcut {keyText(keyCode)} is also used by another part of Slicer, so neither works"))
         entry = {"shortcut": shortcut, "handlers": {}}
         registry[keyCode] = entry
     entry["handlers"][owner] = (callback, predicate)
@@ -73,6 +77,11 @@ def _removeHandler(owner, keyCode):
         except Exception:
             pass
         del registry[keyCode]
+
+
+def unregisterShortcut(owner, keyCode):
+    """Remove one module's handler of one key (e.g. keys only taken while the module is shown)."""
+    _removeHandler(owner, keyCode)
 
 
 def unregisterShortcuts(owner):
@@ -182,7 +191,14 @@ def usedKeys():
         text = keyText(keyCode)
         if text and text != roiText:
             used[text] = "the Epona modules (window presets)"
+    for text, user in EDIT_KEYS.items():   # taken only while a module is shown, but always reserved
+        used[text] = user
     return used
+
+
+def roiKeyIs(text):
+    """True when the ROI key is this key (e.g. a key saved before it became the ruler key)."""
+    return canonicalKey(roiKey()) == canonicalKey(text)
 
 
 def registerRoiShortcut(owner, callback, predicate=None, onKeyChanged=None):
