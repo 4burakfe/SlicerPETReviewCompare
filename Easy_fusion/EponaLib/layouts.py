@@ -5,6 +5,8 @@ import logging
 import qt
 import slicer
 
+from .studyinfo import compareTimes
+
 # ---------------------------------------------------------------------------
 # Layouts
 # ---------------------------------------------------------------------------
@@ -269,7 +271,8 @@ def registrationLayoutDescription():
 
 
 # ---------------------------------------------------------------------------
-# Compare module: two time points (TP1 top row, TP2 bottom row)
+# Compare module: two time points, one row each. The newer study is in the top row (see compareTopTimePoint):
+# normally time point 2 (Castor loads the earlier study as time point 1).
 # ---------------------------------------------------------------------------
 
 COMPARE_VIEW_PREFIX = "EpCmp"
@@ -277,23 +280,45 @@ COMPARE_VIEW_PREFIX = "EpCmp"
 # pet = PET only (inverted grey twin).
 _COMPARE_VIEW_KINDS = (("AxFus", "Axial", "fusion", "Ax"), ("AxCT", "Axial", "ct", "Ax CT"),
                        ("AxPET", "Axial", "pet", "Ax PET"), ("CorFus", "Coronal", "fusion", "Cor"),
-                       ("CorPET", "Coronal", "pet", "Cor PET"))
+                       ("CorPET", "Coronal", "pet", "Cor PET"), ("SagFus", "Sagittal", "fusion", "Sag"))
 COMPARE_SLICE_VIEWS = {f"{COMPARE_VIEW_PREFIX}{tp}{key}": (tp, orientation, content)
                        for tp in (1, 2) for key, orientation, content, _ in _COMPARE_VIEW_KINDS}
 _COMPARE_VIEW_LABELS = {f"{COMPARE_VIEW_PREFIX}{tp}{key}": f"{tp} {label}"
                         for tp in (1, 2) for key, _, _, label in _COMPARE_VIEW_KINDS}
 COMPARE_MIP_VIEWS = {f"{COMPARE_VIEW_PREFIX}{tp}MIP": tp for tp in (1, 2)}
 COMPARE_VIEW_COLORS = {1: "#5b9bd5", 2: "#e8962e"}   # time point 1 blue, time point 2 orange
-LAYOUT_COMPARE_AXIAL_CT_ID = 7521           # rows TP1 / TP2: axial fusion | axial CT | MIP
-LAYOUT_COMPARE_AXIAL_PET_ID = 7522          # rows TP1 / TP2: axial fusion | axial PET | MIP
-LAYOUT_COMPARE_AXIAL_CORONAL_ID = 7523      # rows TP1 / TP2: axial fusion | coronal fusion | MIP
+# Every compare layout: one row per time point, the newer study on top
+LAYOUT_COMPARE_AXIAL_CT_ID = 7521           # axial fusion | axial CT | MIP
+LAYOUT_COMPARE_AXIAL_PET_ID = 7522          # axial fusion | axial PET | MIP
+LAYOUT_COMPARE_AXIAL_CORONAL_ID = 7523      # axial fusion | coronal fusion | MIP
 LAYOUT_COMPARE_DUAL_MONITOR_ID = 7524       # monitor 1: axial CT | fusion | PET; monitor 2: MIP | cor fusion | cor PET
+LAYOUT_COMPARE_CT_FUSION_PET_MIP_ID = 7525  # axial CT | axial fusion | axial PET | MIP (one screen)
+LAYOUT_COMPARE_CORONAL_ID = 7526            # coronal fusion | coronal PET | MIP
+LAYOUT_COMPARE_THREE_PLANES_ID = 7527       # axial | coronal | sagittal fusion
+LAYOUT_COMPARE_FUSION_MIP_ID = 7528         # axial fusion | MIP (large views)
 COMPARE_LAYOUT_IDS = (LAYOUT_COMPARE_AXIAL_CT_ID, LAYOUT_COMPARE_AXIAL_PET_ID, LAYOUT_COMPARE_AXIAL_CORONAL_ID,
-                      LAYOUT_COMPARE_DUAL_MONITOR_ID)
+                      LAYOUT_COMPARE_DUAL_MONITOR_ID, LAYOUT_COMPARE_CT_FUSION_PET_MIP_ID, LAYOUT_COMPARE_CORONAL_ID,
+                      LAYOUT_COMPARE_THREE_PLANES_ID, LAYOUT_COMPARE_FUSION_MIP_ID)
 COMPARE_DUAL_MONITOR_LAYOUT_IDS = (LAYOUT_COMPARE_DUAL_MONITOR_ID,)
 COMPARE_DEFAULT_LAYOUT_ID = LAYOUT_COMPARE_AXIAL_CT_ID
+# A compare dual monitor layout restored at startup or from a saved scene with a single screen (never the floating
+# Monitor 2 window while loading). The Dual Monitor button still opens it, as a separate window.
+COMPARE_SINGLE_SCREEN_FALLBACK_LAYOUT_ID = LAYOUT_COMPARE_CT_FUSION_PET_MIP_ID
 COMPARE_DUAL_MONITOR_WINDOW_TITLE = "Epona Compare - Monitor 2"
 COMPARE_PET_ONLY_ATTRIBUTE = "EponaCompare.PETOnlyTwin"   # "1" / "2": inverted-grey twin of that time point's PET
+# Time point in the top row when the imaging times do not tell which study is newer (Castor: 2 = the later study)
+COMPARE_DEFAULT_TOP_TIME_POINT = 2
+
+
+def compareTopTimePoint(time1, time2):
+    """Time point (1 / 2) shown in the top row: the newer study. time1 / time2: imaging times "YYYY-MM-DD HH:MM"
+    (or the date only, or "" when unknown) of time points 1 and 2. Unknown or the same: COMPARE_DEFAULT_TOP_TIME_POINT."""
+    order = compareTimes(time1, time2)
+    if order > 0:
+        return 1
+    if order < 0:
+        return 2
+    return COMPARE_DEFAULT_TOP_TIME_POINT
 
 
 def defaultCompareLayoutID():
@@ -315,7 +340,7 @@ def compareViewTimePoint(name):
 
 
 def compareViewName(timePoint, key):
-    """View name of a time point: key is AxFus, AxCT, AxPET, CorFus, CorPET or MIP."""
+    """View name of a time point: key is AxFus, AxCT, AxPET, CorFus, CorPET, SagFus or MIP."""
     return f"{COMPARE_VIEW_PREFIX}{timePoint}{key}"
 
 
@@ -341,29 +366,39 @@ def _compareItem(timePoint, key):
     return _compareMipItem(name) if key == "MIP" else _compareSliceItem(name)
 
 
-def _compareRows(keys):
-    """Items of two rows (time point 1 above time point 2), each with the views in keys."""
-    return "".join(_nested("horizontal", [_compareItem(timePoint, key) for key in keys]) for timePoint in (1, 2))
+def _compareRows(keys, topTimePoint=COMPARE_DEFAULT_TOP_TIME_POINT):
+    """Items of two rows (topTimePoint above the other time point), each with the views in keys."""
+    order = (topTimePoint, 3 - topTimePoint) if topTimePoint in (1, 2) else (2, 1)
+    return "".join(_nested("horizontal", [_compareItem(timePoint, key) for key in keys]) for timePoint in order)
 
 
-def buildCompareLayoutDescriptions(singleScreenSafe=False):
-    """Layout XML of the compare layouts, keyed by layout ID (singleScreenSafe: see buildLayoutDescriptions)."""
-    descriptions = {
-        LAYOUT_COMPARE_AXIAL_CT_ID: '<layout type="vertical">' + _compareRows(("AxFus", "AxCT", "MIP")) + '</layout>',
-        LAYOUT_COMPARE_AXIAL_PET_ID: '<layout type="vertical">' + _compareRows(("AxFus", "AxPET", "MIP")) + '</layout>',
-        LAYOUT_COMPARE_AXIAL_CORONAL_ID: ('<layout type="vertical">' + _compareRows(("AxFus", "CorFus", "MIP"))
-                                          + '</layout>'),
-    }
+# Single-window compare layouts: view keys of each row
+_COMPARE_SINGLE_WINDOW_ROWS = {
+    LAYOUT_COMPARE_AXIAL_CT_ID: ("AxFus", "AxCT", "MIP"),
+    LAYOUT_COMPARE_AXIAL_PET_ID: ("AxFus", "AxPET", "MIP"),
+    LAYOUT_COMPARE_AXIAL_CORONAL_ID: ("AxFus", "CorFus", "MIP"),
+    LAYOUT_COMPARE_CT_FUSION_PET_MIP_ID: ("AxCT", "AxFus", "AxPET", "MIP"),
+    LAYOUT_COMPARE_CORONAL_ID: ("CorFus", "CorPET", "MIP"),
+    LAYOUT_COMPARE_THREE_PLANES_ID: ("AxFus", "CorFus", "SagFus"),
+    LAYOUT_COMPARE_FUSION_MIP_ID: ("AxFus", "MIP"),
+}
+
+
+def buildCompareLayoutDescriptions(singleScreenSafe=False, topTimePoint=COMPARE_DEFAULT_TOP_TIME_POINT):
+    """Layout XML of the compare layouts, keyed by layout ID (singleScreenSafe: see buildLayoutDescriptions).
+    topTimePoint: the time point in the top row of every layout (the newer study, see compareTopTimePoint)."""
+    descriptions = {layoutID: '<layout type="vertical">' + _compareRows(keys, topTimePoint) + '</layout>'
+                    for layoutID, keys in _COMPARE_SINGLE_WINDOW_ROWS.items()}
     if singleScreenSafe:
-        descriptions[LAYOUT_COMPARE_DUAL_MONITOR_ID] = descriptions[LAYOUT_COMPARE_AXIAL_CT_ID]
+        descriptions[LAYOUT_COMPARE_DUAL_MONITOR_ID] = descriptions[COMPARE_SINGLE_SCREEN_FALLBACK_LAYOUT_ID]
     else:
         descriptions[LAYOUT_COMPARE_DUAL_MONITOR_ID] = (
             '<viewports>'
-            f'<layout type="vertical"{_mainViewportAttributes()}>' + _compareRows(("AxCT", "AxFus", "AxPET"))
-            + '</layout>'
+            f'<layout type="vertical"{_mainViewportAttributes()}>'
+            + _compareRows(("AxCT", "AxFus", "AxPET"), topTimePoint) + '</layout>'
             f'<layout name="EponaCompareMonitor2" type="vertical" label="{COMPARE_DUAL_MONITOR_WINDOW_TITLE}" '
-            'dockable="true" dockPosition="floating">' + _compareRows(("MIP", "CorFus", "CorPET")) + '</layout>'
-            '</viewports>')
+            'dockable="true" dockPosition="floating">' + _compareRows(("MIP", "CorFus", "CorPET"), topTimePoint)
+            + '</layout></viewports>')
     return descriptions
 
 

@@ -1,6 +1,6 @@
 """
 Imaging date / time of a volume, shown in parentheses next to its name in the compare module
-("PET 3D (2026-03-14 10:32)").
+("PET 3D (14-03-2026 10:32)"). Kept as "YYYY-MM-DD HH:MM" (sorts in time order), shown as "DD-MM-YYYY HH:MM".
 
 Sources, most specific first: a value remembered on the node (saved with the scene), the DICOM files in Slicer's
 DICOM database (acquisition, series, study date / time), the DICOM information kept in the Data module tree
@@ -45,8 +45,33 @@ def dateFromName(name):
     return ""
 
 
+def displayTime(imagingTime):
+    """ "DD-MM-YYYY HH:MM" (or "DD-MM-YYYY") for showing a stored "YYYY-MM-DD HH:MM"; other text unchanged."""
+    match = re.match(r"^((?:19|20)\d{2})-(\d{2})-(\d{2})(.*)$", str(imagingTime or ""))
+    if not match:
+        return imagingTime or ""
+    year, month, day, rest = match.groups()
+    return f"{day}-{month}-{year}{rest}"
+
+
+def compareTimes(time1, time2):
+    """
+    -1 / 0 / 1 when imaging time time1 is earlier than / same as or unknown against / later than time2 (stored
+    "YYYY-MM-DD HH:MM" texts). Different days decide by the day; the same day only by the times when both have one.
+    """
+    if not time1 or not time2:
+        return 0
+    day1, _, clock1 = str(time1).partition(" ")
+    day2, _, clock2 = str(time2).partition(" ")
+    if day1 != day2:
+        return -1 if day1 < day2 else 1
+    if clock1 and clock2 and clock1 != clock2:
+        return -1 if clock1 < clock2 else 1
+    return 0
+
+
 def labelWithTime(name, imagingTime):
-    return f"{name} ({imagingTime})" if imagingTime else (name or "")
+    return f"{name} ({displayTime(imagingTime)})" if imagingTime else (name or "")
 
 
 def _fromDicomDatabase(volumeNode):

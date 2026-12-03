@@ -21,8 +21,9 @@ import slicer
 from .display import findColorNode
 from .layouts import (
     LAYOUT_AXIAL_FOUR_UP_ID, LAYOUT_COMPARE_AXIAL_CORONAL_ID, LAYOUT_COMPARE_AXIAL_CT_ID, LAYOUT_COMPARE_AXIAL_PET_ID,
-    LAYOUT_COMPARE_DUAL_MONITOR_ID, LAYOUT_CT_FUSION_PET_3D_ID, LAYOUT_DUAL_MONITOR_FUSION_MIDDLE_ID,
-    LAYOUT_DUAL_MONITOR_ID, LAYOUT_FOUR_UP_ID, LAYOUT_TWO_BY_TWO_ID,
+    LAYOUT_COMPARE_CORONAL_ID, LAYOUT_COMPARE_CT_FUSION_PET_MIP_ID, LAYOUT_COMPARE_DUAL_MONITOR_ID,
+    LAYOUT_COMPARE_FUSION_MIP_ID, LAYOUT_COMPARE_THREE_PLANES_ID, LAYOUT_CT_FUSION_PET_3D_ID,
+    LAYOUT_DUAL_MONITOR_FUSION_MIDDLE_ID, LAYOUT_DUAL_MONITOR_ID, LAYOUT_FOUR_UP_ID, LAYOUT_TWO_BY_TWO_ID,
 )
 
 ICON_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Resources", "Icons", "Toolbar")
@@ -52,6 +53,10 @@ LAYOUT_ICONS = {
     LAYOUT_COMPARE_AXIAL_CT_ID: "layout_compare_axial_ct", LAYOUT_COMPARE_AXIAL_PET_ID: "layout_compare_axial_pet",
     LAYOUT_COMPARE_AXIAL_CORONAL_ID: "layout_compare_axial_coronal",
     LAYOUT_COMPARE_DUAL_MONITOR_ID: "layout_compare_dual_monitor",
+    LAYOUT_COMPARE_CT_FUSION_PET_MIP_ID: "layout_compare_ct_fusion_pet_mip",
+    LAYOUT_COMPARE_CORONAL_ID: "layout_compare_coronal",
+    LAYOUT_COMPARE_THREE_PLANES_ID: "layout_compare_three_planes",
+    LAYOUT_COMPARE_FUSION_MIP_ID: "layout_compare_fusion_mip",
 }
 
 

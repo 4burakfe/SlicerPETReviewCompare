@@ -400,7 +400,10 @@ class CompareLayoutTest(unittest.TestCase):
             for layoutID, xmlText in descriptions.items():
                 names = self._viewNames(xmlText)
                 dualMonitor = layoutID in layouts.COMPARE_DUAL_MONITOR_LAYOUT_IDS and not singleScreenSafe
-                expected = 12 if dualMonitor else 6                   # 3 columns x 2 time points (per monitor)
+                rowsID = (layouts.COMPARE_SINGLE_SCREEN_FALLBACK_LAYOUT_ID
+                          if layoutID in layouts.COMPARE_DUAL_MONITOR_LAYOUT_IDS else layoutID)
+                # columns x 2 time points (3 columns per monitor in the dual monitor layout)
+                expected = 12 if dualMonitor else 2 * len(layouts._COMPARE_SINGLE_WINDOW_ROWS[rowsID])
                 self.assertEqual(len(names), expected, layoutID)
                 self.assertEqual(len(set(names)), expected, layoutID)
                 self.assertTrue(all(layouts.isCompareView(name) for name in names), names)
@@ -409,6 +412,26 @@ class CompareLayoutTest(unittest.TestCase):
         self.assertIn(layouts.COMPARE_DEFAULT_LAYOUT_ID, layouts.COMPARE_LAYOUT_IDS)
         self.assertTrue(set(layouts.COMPARE_DUAL_MONITOR_LAYOUT_IDS) <= set(layouts.COMPARE_LAYOUT_IDS))
         self.assertFalse(set(layouts.COMPARE_LAYOUT_IDS) & set(layouts.CUSTOM_LAYOUT_IDS))
+
+    def test_newer_study_in_top_row(self):
+        for topTimePoint in (1, 2):
+            for singleScreenSafe in (False, True):
+                for layoutID, xmlText in layouts.buildCompareLayoutDescriptions(singleScreenSafe, topTimePoint).items():
+                    names = self._viewNames(xmlText)
+                    perRow = len(names) // (4 if len(names) == 12 else 2)
+                    self.assertEqual({layouts.compareViewTimePoint(n) for n in names[:perRow]}, {topTimePoint}, layoutID)
+                    self.assertEqual({layouts.compareViewTimePoint(n) for n in names[perRow:2 * perRow]},
+                                     {3 - topTimePoint}, layoutID)
+        self.assertEqual(layouts.buildCompareLayoutDescriptions(False),
+                         layouts.buildCompareLayoutDescriptions(False, layouts.COMPARE_DEFAULT_TOP_TIME_POINT))
+        top = layouts.compareTopTimePoint
+        self.assertEqual(top("2025-01-10 09:00", "2026-03-14 10:32"), 2)   # time point 2 newer
+        self.assertEqual(top("2026-03-14", "2025-01-10"), 1)                 # time point 1 newer
+        self.assertEqual(top("2026-03-14 08:00", "2026-03-14 14:00"), 2)   # same day: by the time
+        self.assertEqual(top("2026-03-14 14:00", "2026-03-14 08:00"), 1)
+        self.assertEqual(top("2026-03-14", "2026-03-14 08:00"), layouts.COMPARE_DEFAULT_TOP_TIME_POINT)
+        self.assertEqual(top("", "2026-03-14"), layouts.COMPARE_DEFAULT_TOP_TIME_POINT)
+        self.assertEqual(layouts.COMPARE_DEFAULT_TOP_TIME_POINT, 2)
 
     def test_dual_monitor_views(self):
         xmlText = layouts.buildCompareLayoutDescriptions(False)[layouts.COMPARE_DUAL_MONITOR_LAYOUT_IDS[0]]
@@ -444,7 +467,10 @@ class StudyInfoTest(unittest.TestCase):
         self.assertEqual(studyinfo.dateFromName(None), "")
 
     def test_label(self):
-        self.assertEqual(studyinfo.labelWithTime("PET", "2026-03-14 10:32"), "PET (2026-03-14 10:32)")
+        self.assertEqual(studyinfo.labelWithTime("PET", "2026-03-14 10:32"), "PET (14-03-2026 10:32)")
+        self.assertEqual(studyinfo.labelWithTime("PET", "2026-03-14"), "PET (14-03-2026)")
+        self.assertEqual(studyinfo.displayTime("2026-03-14 10:32"), "14-03-2026 10:32")
+        self.assertEqual(studyinfo.displayTime(""), "")
         self.assertEqual(studyinfo.labelWithTime("PET", ""), "PET")
 
 

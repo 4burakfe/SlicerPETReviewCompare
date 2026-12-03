@@ -2,7 +2,8 @@
 Reading views of the compare module: what each view of each time point shows, the PET-only twins, the MIPs,
 layout registration, fitting and the Monitor 2 window. No panel code here (see EponaCompare.py).
 
-A time point is a (SPECT/PET, CT/MR) pair; time point 1 sits in the top row of every layout, time point 2 below.
+A time point is a (SPECT/PET, CT/MR) pair, one row per time point in every layout: the newer study in the top row
+(setTopTimePoint), normally time point 2.
 """
 
 import logging
@@ -11,8 +12,9 @@ import qt
 import slicer
 
 from .layouts import (
-    buildCompareLayoutDescriptions, COMPARE_DUAL_MONITOR_LAYOUT_IDS, COMPARE_DUAL_MONITOR_WINDOW_TITLE,
-    COMPARE_LAYOUT_IDS, COMPARE_MIP_VIEWS, COMPARE_PET_ONLY_ATTRIBUTE, COMPARE_SLICE_VIEWS, compareViewName,
+    buildCompareLayoutDescriptions, COMPARE_DEFAULT_TOP_TIME_POINT, COMPARE_DUAL_MONITOR_LAYOUT_IDS,
+    COMPARE_DUAL_MONITOR_WINDOW_TITLE, COMPARE_LAYOUT_IDS, COMPARE_MIP_VIEWS, COMPARE_PET_ONLY_ATTRIBUTE,
+    COMPARE_SINGLE_SCREEN_FALLBACK_LAYOUT_ID, COMPARE_SLICE_VIEWS, compareViewName,
     hasMultipleScreens, isCompareView, mipParallelScale, PET_ONLY_SOURCE_ROLE, rasExtents, registerLayout,
     showOnSecondScreen,
 )
@@ -38,14 +40,67 @@ _TWIN_DISPLAY_IDS = {tp: f"vtkMRMLScalarVolumeDisplayNodeEponaComparePETOnly{tp}
 # Layouts
 # ---------------------------------------------------------------------------
 
-def registerCompareLayouts(singleScreenSafe=None):
-    """Make the compare layouts known to Slicer (the dual monitor one becomes single-window on one screen)."""
-    if singleScreenSafe is None:
-        singleScreenSafe = not hasMultipleScreens()
+# Time point in the top row of the compare layouts (the newer study); module-level so every caller builds the same
+_topTimePoint = COMPARE_DEFAULT_TOP_TIME_POINT
+
+
+def topTimePoint():
+    return _topTimePoint
+
+
+def registerCompareLayouts(singleScreenSafe=False):
+    """
+    Make the compare layouts known to Slicer, with the current row order. The layout on screen is never replaced.
+    singleScreenSafe: the dual monitor ID gets a single-window description. Only for startup and scene loading on a
+    single screen (a floating Monitor 2 window built while loading crashed Slicer in Epona); the Dual Monitor button
+    always gets the real layout, which opens Monitor 2 as a separate window on a single screen too.
+    """
     ok = True
-    for layoutID, description in buildCompareLayoutDescriptions(singleScreenSafe).items():
+    for layoutID, description in buildCompareLayoutDescriptions(singleScreenSafe, _topTimePoint).items():
         ok = registerLayout(layoutID, description) and ok
     return ok
+
+
+def setTopTimePoint(timePoint):
+    """
+    The newer study's time point (1 / 2) goes to the top row of every compare layout. A compare layout on screen with
+    the other row order is rebuilt by Slicer (same views, rows swapped). Returns True when the screen changed.
+    """
+    global _topTimePoint
+    if timePoint not in (1, 2):
+        timePoint = COMPARE_DEFAULT_TOP_TIME_POINT
+    _topTimePoint = timePoint
+    registerCompareLayouts()
+    layoutManager = slicer.app.layoutManager()
+    layoutID = currentLayout()
+    if layoutManager is None or layoutID not in COMPARE_LAYOUT_IDS:
+        return False
+    layoutNode = layoutManager.layoutLogic().GetLayoutNode()
+    shown = layoutNode.GetLayoutDescription(layoutID)
+    for singleScreenSafe in (False, True):
+        # Only a layout in the other row order is replaced (never one Slicer or a scene left in another form)
+        if shown == buildCompareLayoutDescriptions(singleScreenSafe, 3 - timePoint).get(layoutID):
+            wanted = buildCompareLayoutDescriptions(singleScreenSafe, timePoint)[layoutID]
+            layoutNode.SetLayoutDescription(layoutID, wanted)   # Slicer lays the views out again
+            return True
+    return False
+
+
+def leaveDualMonitorLayoutOnSingleScreen():
+    """
+    After startup or a scene load: a compare dual monitor layout on a single screen (registered single-window while
+    loading) is switched to the single-window fallback layout, then the real descriptions are put back so the Dual
+    Monitor button works. Returns True when the layout was switched.
+    """
+    layoutManager = slicer.app.layoutManager()
+    switched = False
+    if layoutManager is not None and layoutManager.layout in COMPARE_DUAL_MONITOR_LAYOUT_IDS \
+            and not hasMultipleScreens():
+        logging.info("EponaCompare: dual monitor layout with a single screen, switching to the one-window layout")
+        layoutManager.setLayout(COMPARE_SINGLE_SCREEN_FALLBACK_LAYOUT_ID)
+        switched = True
+    registerCompareLayouts()
+    return switched
 
 
 def currentLayout():
@@ -87,7 +142,8 @@ def timePointViewNodeIDs(timePoint, includeMip=False):
 
 
 def geometryGroups():
-    """Slice nodes that move together: all axial views of both time points, all coronal views. TP2 fusion first."""
+    """Slice nodes that move together: all axial views of both time points, all coronal, all sagittal views. TP2 fusion
+    first."""
     groups = {}
     for name, sliceNode, _ in compareSliceNodes():
         timePoint, orientation, content = COMPARE_SLICE_VIEWS[name]

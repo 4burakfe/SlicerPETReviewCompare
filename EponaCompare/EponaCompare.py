@@ -19,8 +19,10 @@ for _path in (os.path.join(os.path.dirname(_MODULE_DIR), "Easy_fusion"), _MODULE
 
 from EponaLib.layouts import (  # noqa: E402
     COMPARE_DEFAULT_LAYOUT_ID, COMPARE_DUAL_MONITOR_LAYOUT_IDS, COMPARE_LAYOUT_IDS, COMPARE_SLICE_VIEWS,
-    COMPARE_VIEW_COLORS, compareViewTimePoint, hasMultipleScreens, isCompareView, LAYOUT_COMPARE_AXIAL_CORONAL_ID,
-    LAYOUT_COMPARE_AXIAL_CT_ID, LAYOUT_COMPARE_AXIAL_PET_ID, LAYOUT_COMPARE_DUAL_MONITOR_ID, LAYOUT_REGISTRATION_ID,
+    COMPARE_VIEW_COLORS, compareTopTimePoint, compareViewTimePoint, hasMultipleScreens, isCompareView,
+    LAYOUT_COMPARE_AXIAL_CORONAL_ID, LAYOUT_COMPARE_AXIAL_CT_ID, LAYOUT_COMPARE_AXIAL_PET_ID,
+    LAYOUT_COMPARE_CORONAL_ID, LAYOUT_COMPARE_CT_FUSION_PET_MIP_ID, LAYOUT_COMPARE_DUAL_MONITOR_ID,
+    LAYOUT_COMPARE_FUSION_MIP_ID, LAYOUT_COMPARE_THREE_PLANES_ID, LAYOUT_REGISTRATION_ID,
     REGISTRATION_VIEWS, registerLayout, registrationLayoutDescription, defaultCompareLayoutID,
 )
 from EponaLib import compareviews as views  # noqa: E402
@@ -42,7 +44,7 @@ from EponaLib.shortcuts import (  # noqa: E402
 )
 from EponaLib import slicescroll  # noqa: E402
 from EponaLib import mippick  # noqa: E402
-from EponaLib.studyinfo import imagingTime, volumeLabel  # noqa: E402
+from EponaLib.studyinfo import displayTime, imagingTime, volumeLabel  # noqa: E402
 from EponaLib.toolbar import (  # noqa: E402
     CT_PRESET_ICONS, EponaToolBar, isToolbarEnabled, LAYOUT_ICONS, PERCENT_PRESET_ICONS, richToolTip,
     limitPanelWidth, restorePanelWidth, SELECTOR_MIN_CONTENTS, SUV_PRESET_ICONS,
@@ -97,16 +99,26 @@ PET_COLOR_MAPS = [("Hot Iron", views.HOT_IRON_NAME), ("Inferno", "Inferno"), ("R
 DEFAULT_CT_WINDOW = (400.0, 40.0)              # abdomen
 COMPARE_DUAL_MONITOR_FIT_DELAY_MS = 900         # second fit of the views after the Monitor 2 window is placed
 MIP_RANGE_REFRESH_DELAYS_MS = (400, 1500)        # MIP range set again once a new MIP has been rendered
+ROWS_TIP = "Rows: newer study (top), older study (bottom), by imaging date / time."
 COMPARE_LAYOUT_BUTTONS = [
     (LAYOUT_COMPARE_AXIAL_CT_ID, "Axial Fusion | CT + MIP",
-     "Rows: time point 1 (top), time point 2 (bottom).\nColumns: axial fusion | axial CT/MRI | MIP"),
+     f"{ROWS_TIP}\nColumns: axial fusion | axial CT/MRI | MIP"),
     (LAYOUT_COMPARE_AXIAL_PET_ID, "Axial Fusion | PET + MIP",
-     "Rows: time point 1 (top), time point 2 (bottom).\nColumns: axial fusion | axial PET (inverted grey) | MIP"),
+     f"{ROWS_TIP}\nColumns: axial fusion | axial PET (inverted grey) | MIP"),
     (LAYOUT_COMPARE_AXIAL_CORONAL_ID, "Axial | Coronal Fusion + MIP",
-     "Rows: time point 1 (top), time point 2 (bottom).\nColumns: axial fusion | coronal fusion | MIP"),
+     f"{ROWS_TIP}\nColumns: axial fusion | coronal fusion | MIP"),
     (LAYOUT_COMPARE_DUAL_MONITOR_ID, "Dual Monitor",
      "Monitor 1: axial CT/MRI | axial fusion | axial PET\nMonitor 2 (separate window): MIP | coronal fusion | "
-     "coronal PET\nRows: time point 1 (top), time point 2 (bottom). Click again to bring Monitor 2 back."),
+     f"coronal PET\n{ROWS_TIP}\nWith one screen Monitor 2 opens as a separate window. Click again to bring Monitor 2 "
+     "back."),
+    (LAYOUT_COMPARE_CT_FUSION_PET_MIP_ID, "CT | Fusion | PET + MIP",
+     f"{ROWS_TIP}\nColumns: axial CT/MRI | axial fusion | axial PET (inverted grey) | MIP"),
+    (LAYOUT_COMPARE_CORONAL_ID, "Coronal Fusion | PET + MIP",
+     f"{ROWS_TIP}\nColumns: coronal fusion | coronal PET (inverted grey) | MIP"),
+    (LAYOUT_COMPARE_THREE_PLANES_ID, "Axial | Coronal | Sagittal",
+     f"{ROWS_TIP}\nColumns: axial fusion | coronal fusion | sagittal fusion"),
+    (LAYOUT_COMPARE_FUSION_MIP_ID, "Axial Fusion + MIP (large)",
+     f"{ROWS_TIP}\nColumns: axial fusion | MIP, two large views per study"),
 ]
 ROI_UPDATE_DELAY_MS = 30
 SELECTOR_REFRESH_DELAY_MS = 150
@@ -131,8 +143,9 @@ class EponaCompare(ScriptedLoadableModule):
         CT/MR images. Time point 1's SPECT/PET moves with its CT/MR, so its own PET/CT alignment is kept.
         The result is shown as axial, coronal and sagittal CT fusions (time point 2 in grey, time point 1 tinted);
         fine-tune it with the knobs or move handles.
-        <br><br><b>Accept Registration</b> opens the reading layouts: time point 1 in the top row, time point 2 in
-        the bottom row (fusion, CT/MRI, PET-only and MIP views, and a dual monitor layout). Slice views of the same
+        <br><br><b>Accept Registration</b> opens the reading layouts: the newer study (by imaging date / time) in the
+        top row, the older one in the bottom row (fusion, CT/MRI, PET-only, sagittal and MIP views, and a dual monitor
+        layout, whose Monitor 2 opens as a separate window on a single screen). Slice views of the same
         orientation move together, windows can be linked, and each time point has its own spherical ROIs (own
         segmentation and table). Volume names show the imaging date / time in parentheses.
         Keys over the compare views: F5-F9 windowing, Insert = ROI at the cursor for that time point (another key
@@ -147,29 +160,55 @@ class EponaCompare(ScriptedLoadableModule):
 
 
 def _onStartupCompleted():
-    views.registerCompareLayouts()
+    try:
+        # Slicer may have restored a compare dual monitor layout: with one screen never its floating window here
+        views.registerCompareLayouts(singleScreenSafe=not hasMultipleScreens())
+        views.leaveDualMonitorLayoutOnSingleScreen()   # also puts the real layouts back for the buttons
+    except Exception:
+        logging.exception("EponaCompare: could not register the compare layouts at startup")
     _installSceneObserver()
 
 
 def _installSceneObserver():
-    """Observe scene loads once (a reload of this file replaces the observer instead of adding a second one)."""
-    oldTag = getattr(slicer.modules, "_eponaCompareSceneObserver", None)
-    if isinstance(oldTag, int):
-        slicer.mrmlScene.RemoveObserver(oldTag)
-    tag = slicer.mrmlScene.AddObserver(slicer.mrmlScene.EndImportEvent, _onSceneEndImport)
+    """Observe scene loads once (a reload of this file replaces the observers instead of adding second ones)."""
+    oldTags = getattr(slicer.modules, "_eponaCompareSceneObserver", None)
+    for oldTag in (oldTags if isinstance(oldTags, (list, tuple)) else [oldTags]):
+        if isinstance(oldTag, int):
+            slicer.mrmlScene.RemoveObserver(oldTag)
+    tags = [slicer.mrmlScene.AddObserver(slicer.mrmlScene.StartImportEvent, _onSceneStartImport),
+            slicer.mrmlScene.AddObserver(slicer.mrmlScene.EndImportEvent, _onSceneEndImport)]
     try:
-        setattr(slicer.modules, "_eponaCompareSceneObserver", tag)
+        setattr(slicer.modules, "_eponaCompareSceneObserver", tags)
     except Exception:
         pass
+
+
+def _onSceneStartImport(caller=None, event=None):
+    # A scene saved in the compare dual monitor layout, loaded with one screen: single-window description while
+    # loading (a floating window built during a load crashed Slicer in Epona); switched after the load.
+    try:
+        views.registerCompareLayouts(singleScreenSafe=not hasMultipleScreens())
+    except Exception:
+        logging.exception("EponaCompare: could not register the compare layouts before loading a scene")
 
 
 def _onSceneEndImport(caller=None, event=None):
     runWhenSceneSettled(_restoreReadingAfterLoad)
 
 
+def newerTimePoint(timePoints):
+    """Time point (1 / 2) of the newer study, shown in the top row; timePoints: {tp: (pet, ct)}. Time point 2 when the
+    imaging times do not tell (Castor loads the earlier study as time point 1)."""
+    def when(timePoint):
+        pet, ct = timePoints.get(timePoint, (None, None))
+        return imagingTime(pet) or imagingTime(ct)
+    return compareTopTimePoint(when(1), when(2))
+
+
 def _restoreReadingAfterLoad():
     """A scene saved in a compare layout: rebuild the PET-only twins and view contents (twins are not saved)."""
     try:
+        views.leaveDualMonitorLayoutOnSingleScreen()
         if not views.isCompareLayoutShown():
             return
         logic = EponaCompareLogic()
@@ -851,8 +890,8 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.layout.addWidget(button)
         self.readingCollapsibleButton = button
         form = qt.QFormLayout(button)
-        self.readingHintLabel = qt.QLabel("Accept the registration to open the reading layouts. Time point 1 is "
-                                          "shown in the top row, time point 2 in the bottom row.")
+        self.readingHintLabel = qt.QLabel("Accept the registration to open the reading layouts. The newer study is "
+                                          "shown in the top row, the older one in the bottom row.")
         self.readingHintLabel.wordWrap = True
         self.readingHintLabel.setStyleSheet("color: gray;")
         form.addRow(self.readingHintLabel)
@@ -1100,7 +1139,12 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     def timePointLabel(self, timePoint):
         """ "Time point 1 (2026-03-14 10:32)": the imaging time of its SPECT/PET (else its CT/MRI)."""
         time = imagingTime(self.pet(timePoint)) or imagingTime(self.ct(timePoint))
-        return f"Time point {timePoint} ({time})" if time else f"Time point {timePoint}"
+        return f"Time point {timePoint} ({displayTime(time)})" if time else f"Time point {timePoint}"
+
+    def rowOrderText(self):
+        """ "Time point 2 (newer): top row, time point 1: bottom row." for the current selections."""
+        top = newerTimePoint(self.timePoints())
+        return f"Time point {top} (newer): top row, time point {3 - top}: bottom row."
 
     def viewHeader(self, viewName):
         timePoint = compareViewTimePoint(viewName)
@@ -1153,8 +1197,7 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if getattr(self, "_acceptWithDefaultLayout", False) or layoutID not in COMPARE_LAYOUT_IDS:
             layoutID = defaultCompareLayoutID()
         self.setCompareLayout(layoutID)
-        slicer.util.showStatusMessage("EponaCompare: registration accepted; time point 1 top row, time point 2 "
-                                      "bottom row", 5000)
+        slicer.util.showStatusMessage("EponaCompare: registration accepted; " + self.rowOrderText(), 5000)
 
     def setCompareLayout(self, layoutID):
         if not self.logic.isAccepted():
@@ -1168,7 +1211,7 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         layoutManager = slicer.app.layoutManager()
         if layoutManager is None:
             return
-        views.registerCompareLayouts()
+        views.setTopTimePoint(newerTimePoint(self.timePoints()))   # newer study in the top row
         if layoutID in COMPARE_DUAL_MONITOR_LAYOUT_IDS and not hasMultipleScreens():
             slicer.util.showStatusMessage("EponaCompare: one screen only; Monitor 2 opens as a separate window", 5000)
         layoutManager.setLayout(layoutID)
@@ -1197,10 +1240,16 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if sceneIsBusy() or not self.logic.isAccepted() or not self.logic.timePointsComplete():
             return
         try:
+            # Other volumes (or their dates) can make the other time point the newer one: rows swapped on screen
+            if views.setTopTimePoint(newerTimePoint(self.timePoints())):
+                fit = True
+                if views.currentLayout() in COMPARE_DUAL_MONITOR_LAYOUT_IDS:
+                    views.schedulePlaceMonitor2Window()
             self.logic.buildReading(self.timePoints(), linkWindows=self.linkWindowsCheckBox.checked)
         except Exception:
             logging.exception("EponaCompare: could not set up the reading views")
             return
+        self.updateReadingHint()
         self.bindReadingObservers()
         self.watchViewSizes()
         if fit:
@@ -1259,11 +1308,13 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 pass
         self.setThresholdControls(mode if mode in (THRESHOLD_RELATIVE, THRESHOLD_ABSOLUTE) else THRESHOLD_RELATIVE,
                                   self._absoluteThreshold if mode == THRESHOLD_ABSOLUTE else self._relativeThreshold)
-        accepted = self.logic.isAccepted()
+        self.updateReadingHint()
+
+    def updateReadingHint(self):
         self.readingHintLabel.text = (
-            "Time point 1: top row, time point 2: bottom row. Slice views of the same orientation move together."
-            if accepted else "Accept the registration to open the reading layouts. Time point 1 is shown in the "
-                             "top row, time point 2 in the bottom row.")
+            self.rowOrderText() + " Slice views of the same orientation move together."
+            if self.logic.isAccepted() else "Accept the registration to open the reading layouts. The newer study is "
+                                            "shown in the top row, the older one in the bottom row.")
 
     def onLayoutChanged(self, layoutID=None):
         if not hasattr(self, "layoutButtons"):
@@ -2134,7 +2185,7 @@ class EponaCompareLogic(ScriptedLoadableModuleLogic):
 
     def buildReading(self, timePoints, linkWindows=None):
         """Fill the compare views of the current layout: twins, view contents, window links, MIPs, slice sync."""
-        views.registerCompareLayouts()
+        views.setTopTimePoint(newerTimePoint(timePoints))   # the newer study in the top row
         twins = {timePoint: views.getOrCreateTwin(timePoint, pet) for timePoint, (pet, _) in timePoints.items()}
         views.assignViews(timePoints, twins)
         if linkWindows is None:
@@ -2167,7 +2218,7 @@ class EponaCompareLogic(ScriptedLoadableModuleLogic):
             pet = timePoints.get(timePoint, (None, None))[0]
             try:
                 title = valueKindUnit(petValueInfo(pet).kind) if pet is not None else ""
-                viewNames = [views.compareViewName(timePoint, key) for key in ("AxFus", "CorFus")]
+                viewNames = [views.compareViewName(timePoint, key) for key in ("AxFus", "CorFus", "SagFus")]
                 showColorLegend(f"Compare{timePoint}", pet, sliceNodeIDs(viewNames), title)
             except Exception:
                 logging.debug("EponaCompare: could not show the color legend", exc_info=True)
