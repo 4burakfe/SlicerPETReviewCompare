@@ -195,6 +195,26 @@ class RoiTest(unittest.TestCase):
         self.assertEqual(label.splitlines(), ["ROI-1", "Max 5.00", "Mean -", "Thr 2.5 counts"])
         self.assertEqual(roi.formatRoiLabel("ROI-1", None, False, ("max",)), "(no PET)")
 
+    def test_label_with_change(self):
+        stats = {"max": 6.15, "segMean": 3.0, "mtvMl": 2.0, "tlg": 6.0}
+        prior = {"max": 5.0, "segMean": 3.0, "mtvMl": 4.0, "tlg": 0.0}
+        label = roi.formatRoiLabel("ROI-2", stats, True, ("name", "max", "mean", "mtv", "tlg"), prior=prior)
+        self.assertEqual(label.split("\n"),
+                         ["ROI-2", "Max 6.15 (+23%)", "Mean 3.00 (0%)", "MTV 2.00 mL (-50%)", "TLG 6.00"])
+        self.assertEqual(roi.formatRoiLabel("ROI-2", stats, True, ("max",)), "Max 6.15")   # no prior: as before
+        self.assertEqual(roi.percentChange(4.0, 0.0), "")
+        self.assertEqual(roi.percentChange(None, 2.0), "")
+
+    def test_match_rois(self):
+        rois = [("a", (0.0, 0.0, 0.0), 10.0), ("b", (100.0, 0.0, 0.0), 10.0), ("c", (300.0, 0.0, 0.0), 10.0)]
+        prior = [("x", (4.0, 3.0, 0.0), 10.0), ("y", (112.0, 0.0, 0.0), 15.0), ("z", (0.0, 8.0, 0.0), 10.0)]
+        # a: x (5 mm) is closer than z (8 mm); b: y 12 mm away but within y's 15 mm radius; c: nothing near
+        self.assertEqual(roi.matchRois(rois, prior), {"a": "x", "b": "y"})
+        # each prior ROI used once, closest pair first: d (4.2 mm from x) takes x, a gets the next closest (z)
+        twin = rois[:1] + [("d", (1.0, 0.0, 0.0), 10.0)]
+        self.assertEqual(roi.matchRois(twin, prior[:1] + prior[2:]), {"d": "x", "a": "z"})
+        self.assertEqual(roi.matchRois(rois, []), {})
+
 
 class FilterModelTest(unittest.TestCase):
 
@@ -447,6 +467,26 @@ class CompareLayoutTest(unittest.TestCase):
         self.assertTrue(layouts.isCompareView("EpCmp2AxFus"))
         self.assertEqual(layouts.compareViewTimePoint("EpCmp2AxFus"), 2)
         self.assertIsNone(layouts.compareViewTimePoint("Red"))
+
+
+class MipZoomTest(unittest.TestCase):
+
+    def test_keep_mip_zoom_copies_the_parallel_scale(self):
+        camera = mock.Mock()
+        camera.GetParallelProjection.return_value = True
+        camera.GetParallelScale.return_value = 512.5
+        view = mock.Mock()
+        view.renderWindow.return_value.GetRenderers.return_value.GetFirstRenderer.return_value \
+            .GetActiveCamera.return_value = camera
+        viewNode = mock.Mock()
+        viewNode.GetFieldOfView.return_value = 200.0
+        display.keepMipZoom(view, viewNode)
+        viewNode.SetFieldOfView.assert_called_once_with(512.5)
+        camera.GetParallelProjection.return_value = False          # perspective view: nothing to keep
+        viewNode.reset_mock()
+        display.keepMipZoom(view, viewNode)
+        viewNode.SetFieldOfView.assert_not_called()
+        display.keepMipZoom(None, viewNode)                          # no view: no error
 
 
 class StudyInfoTest(unittest.TestCase):

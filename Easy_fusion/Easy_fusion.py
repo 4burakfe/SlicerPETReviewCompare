@@ -55,7 +55,7 @@ from EponaLib.display import (  # noqa: F401
     bindWindowLevelSync, colorLegendsEnabled, CUSTOM_COLOR_MAPS, customColorNode, customColorRGB, fillHotIronTable,
     findColorNode, hotIronRGB, repairCustomColorNodes, setColorLegendsEnabled, showColorLegend, sliceNodeIDs,
     fitSliceKeepingPosition, mipGreyRange, setMipTransferFunctions, SliceGeometrySync, SliceViewResizeWatcher,
-    syncSliceViewSize, TOOLBAR_HIDDEN_COLOR_MAPS, unbindWindowLevelSync, useSmallestOrientationMarker,
+    syncSliceViewSize, TOOLBAR_HIDDEN_COLOR_MAPS, unbindWindowLevelSync, useSmallestOrientationMarker, keepMipZoom,
     releaseOrphanPetOnlyTwins,
 )
 from EponaLib.roi import (  # noqa: F401
@@ -1965,6 +1965,7 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         camera.SetPosition(*[p + c - f for p, c, f in zip(position, center, focalPoint)])
         scale = mipParallelScale(rasExtents(bounds), renderer.GetSize())
         camera.SetParallelScale(scale or MIP_FIT_HEIGHT_MM / 2.0)  # parallel scale = half of the visible height
+        keepMipZoom(threeDView, threeDWidget.mrmlViewNode())   # a later view node change (rotation) keeps this zoom
         renderer.ResetCameraClippingRange()
         threeDView.forceRender()
 
@@ -2002,6 +2003,9 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.updateRotationButton()
             return
         wasModifying = viewNode.StartModify()
+        threeDWidget = self.getThreeDWidget()
+        # Slicer resets the zoom of an orthographic view to the view node's field of view on any view node change
+        keepMipZoom(threeDWidget.threeDView() if threeDWidget is not None else None, viewNode)
         if enabled:
             viewNode.SetAnimationMs(int(self.rotationSpeedSlider.value))
             viewNode.SetAnimationMode(ANIMATION_SPIN)
@@ -2013,7 +2017,11 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     def updateRotationSpeed(self, value):
         viewNode = self.observeThreeDViewNode(updateButton=False)
         if viewNode is not None:
+            threeDWidget = self.getThreeDWidget()
+            wasModifying = viewNode.StartModify()
+            keepMipZoom(threeDWidget.threeDView() if threeDWidget is not None else None, viewNode)
             viewNode.SetAnimationMs(int(value))
+            viewNode.EndModify(wasModifying)
 
     def rotateMIPToViewAxis(self, axis):
         """Quick view buttons: 3 = anterior, 0 = left, 1 = right. Stops the rotation first."""

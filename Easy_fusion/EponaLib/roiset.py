@@ -414,9 +414,29 @@ class SphereRoiSet(VTKObservationMixin):
 
     # --- update ------------------------------------------------------------------------------------------
 
-    def update(self, petNode, defaultRadius, radiusRange, defaultThreshold, labelFields, unit="", selectedID=None):
+    def currentRois(self, defaultRadius):
+        """(pointID, centre (world), radius) of every placed ROI, without measuring anything."""
+        node = self.roiNode
+        if node is None or not slicer.mrmlScene.IsNodePresent(node):
+            node = self.findRoiNode()
+        rois = []
+        if node is None:
+            return rois
+        for index in range(node.GetNumberOfControlPoints()):
+            if not isControlPointDefined(node, index):
+                continue
+            center = [0.0, 0.0, 0.0]
+            node.GetNthControlPointPositionWorld(index, center)
+            pointID = node.GetNthControlPointID(index)
+            rois.append((pointID, tuple(center), self.getRadius(node, pointID, defaultRadius)))
+        return rois
+
+    def update(self, petNode, defaultRadius, radiusRange, defaultThreshold, labelFields, unit="", selectedID=None,
+               priorStats=None):
         """
         Measure every ROI on petNode and refresh handles, spheres, labels and segments.
+        priorStats: {pointID: statistics of the same lesion on the older study} (compare module): the labels of
+        those ROIs show the change of each value in percent.
         Returns a dict: rows (pointID, name, radius, stats, threshold, origin), selectedID (a new or resized ROI
         becomes selected), newRoiCenter (jump the views there), colors {pointID: rgb},
         mipEntries (pointID, centre, text, color) and segmentationNode.
@@ -470,7 +490,8 @@ class SphereRoiSet(VTKObservationMixin):
                     node.SetNthControlPointLabel(index, name)
                 rows.append((pointID, name, radius, stats, threshold, origin))
                 spheres.append((center, radius, color))
-                labelText = formatRoiLabel(name, stats, petNode is not None, labelFields, radius, threshold, unit=unit)
+                labelText = formatRoiLabel(name, stats, petNode is not None, labelFields, radius, threshold, unit=unit,
+                                           prior=(priorStats or {}).get(pointID))
                 if labelText:
                     labelEntries.append((pointID, center, radius, labelText))
                 mipEntries.append((pointID, center, labelText, color))

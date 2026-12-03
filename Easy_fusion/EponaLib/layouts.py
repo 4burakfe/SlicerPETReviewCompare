@@ -300,7 +300,7 @@ COMPARE_LAYOUT_IDS = (LAYOUT_COMPARE_AXIAL_CT_ID, LAYOUT_COMPARE_AXIAL_PET_ID, L
                       LAYOUT_COMPARE_DUAL_MONITOR_ID, LAYOUT_COMPARE_CT_FUSION_PET_MIP_ID, LAYOUT_COMPARE_CORONAL_ID,
                       LAYOUT_COMPARE_THREE_PLANES_ID, LAYOUT_COMPARE_FUSION_MIP_ID)
 COMPARE_DUAL_MONITOR_LAYOUT_IDS = (LAYOUT_COMPARE_DUAL_MONITOR_ID,)
-COMPARE_DEFAULT_LAYOUT_ID = LAYOUT_COMPARE_AXIAL_CT_ID
+COMPARE_DEFAULT_LAYOUT_ID = LAYOUT_COMPARE_CT_FUSION_PET_MIP_ID   # one screen: CT | fusion | PET | MIP per row
 # A compare dual monitor layout restored at startup or from a saved scene with a single screen (never the floating
 # Monitor 2 window while loading). The Dual Monitor button still opens it, as a separate window.
 COMPARE_SINGLE_SCREEN_FALLBACK_LAYOUT_ID = LAYOUT_COMPARE_CT_FUSION_PET_MIP_ID
@@ -323,7 +323,7 @@ def compareTopTimePoint(time1, time2):
 
 def defaultCompareLayoutID():
     """The reading layout after Accept (and a Castor handoff): the dual monitor layout when a second screen is
-    connected, else axial fusion | axial CT | MIP."""
+    connected, else axial CT | axial fusion | axial PET | MIP."""
     return LAYOUT_COMPARE_DUAL_MONITOR_ID if hasMultipleScreens() else COMPARE_DEFAULT_LAYOUT_ID
 
 

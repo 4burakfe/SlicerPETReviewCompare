@@ -167,12 +167,56 @@ def parseRoiLabelFields(text):
     return tuple(key for key, _ in ROI_LABEL_FIELDS if key in wanted)
 
 
-def formatRoiLabel(name, stats, hasPet, fields=DEFAULT_ROI_LABEL_FIELDS, radius=None, threshold=None, unit=""):
+def percentChange(value, priorValue):
+    """ "+23%" / "-8%" / "0%": change from priorValue to value, or "" when it cannot be given (missing or zero prior)."""
+    try:
+        value, priorValue = float(value), float(priorValue)
+    except (TypeError, ValueError):
+        return ""
+    if not math.isfinite(value) or not math.isfinite(priorValue) or abs(priorValue) < 1e-9:
+        return ""
+    change = (value - priorValue) / abs(priorValue) * 100.0
+    return "0%" if round(change) == 0 else f"{change:+.0f}%"
+
+
+# Compare module: an ROI of the newer study belongs to the same lesion as an ROI of the older study when their
+# centres (world, after the registration) are at most the larger radius apart, but never less than this
+ROI_MATCH_MIN_DISTANCE_MM = 10.0
+
+
+def matchRois(rois, priorRois, minDistance=ROI_MATCH_MIN_DISTANCE_MM):
+    """
+    ROIs of two registered studies at the same place: {pointID: priorPointID}, each ROI used once, closest pairs
+    first. rois / priorRois: (pointID, centre (world), radius mm). A pair counts when the centres are at most
+    max(radius, prior radius, minDistance) apart.
+    """
+    pairs = []
+    for pointID, center, radius in rois:
+        for priorID, priorCenter, priorRadius in priorRois:
+            distance = _distance(center, priorCenter)
+            if distance <= max(float(radius or 0.0), float(priorRadius or 0.0), minDistance):
+                pairs.append((distance, pointID, priorID))
+    matches, usedPrior = {}, set()
+    for _, pointID, priorID in sorted(pairs, key=lambda p: p[0]):
+        if pointID not in matches and priorID not in usedPrior:
+            matches[pointID] = priorID
+            usedPrior.add(priorID)
+    return matches
+
+
+def formatRoiLabel(name, stats, hasPet, fields=DEFAULT_ROI_LABEL_FIELDS, radius=None, threshold=None, unit="",
+                   prior=None):
     """
     Text shown next to the ROI in the views: the chosen fields, one per line ("" when none is chosen).
     Mean is the mean of the thresholded segment. threshold: (mode, value) of this ROI.
     unit: unit of the PET values ("SUV", ...; "" when not known), used for an absolute threshold.
+    prior: statistics of the same lesion's ROI on the older study (compare module): each value gets its change
+    ("Max 6.40 (+23%)").
     """
+    def change(key):
+        text = percentChange(stats.get(key), prior.get(key)) if prior else ""
+        return f" ({text})" if text else ""
+
     fields = set(fields)
     lines = [name] if "name" in fields else []
     if stats is None:
@@ -180,13 +224,13 @@ def formatRoiLabel(name, stats, hasPet, fields=DEFAULT_ROI_LABEL_FIELDS, radius=
     else:
         segMean = stats.get("segMean")
         if "max" in fields:
-            lines.append(f"Max {stats['max']:.2f}")
+            lines.append(f"Max {stats['max']:.2f}{change('max')}")
         if "mean" in fields:
-            lines.append(f"Mean {segMean:.2f}" if segMean is not None else "Mean -")
+            lines.append(f"Mean {segMean:.2f}{change('segMean')}" if segMean is not None else "Mean -")
         if "mtv" in fields:
-            lines.append(f"MTV {stats.get('mtvMl', 0.0):.2f} mL")
+            lines.append(f"MTV {stats.get('mtvMl', 0.0):.2f} mL{change('mtvMl')}")
         if "tlg" in fields:
-            lines.append(f"TLG {stats.get('tlg', 0.0):.2f}")
+            lines.append(f"TLG {stats.get('tlg', 0.0):.2f}{change('tlg')}")
     if "radius" in fields and radius is not None:
         lines.append(f"r {float(radius):.1f} mm")
     if "threshold" in fields and threshold is not None:

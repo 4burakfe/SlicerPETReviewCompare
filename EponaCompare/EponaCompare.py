@@ -34,8 +34,8 @@ from EponaLib.measure import RulerTool  # noqa: E402
 from EponaLib.overlays import MipRoiOverlay, SliceWindowInfoOverlay  # noqa: E402
 from EponaLib.roi import (  # noqa: E402
     DEFAULT_ABSOLUTE_THRESHOLD, DEFAULT_RELATIVE_THRESHOLD, DEFAULT_ROI_RADIUS_MM,
-    defaultRoiExportFileName, formatRoiTableRow, formatRoiTableTsv, parseRoiLabelFields, ROI_LABEL_FIELDS,
-    ROI_ORIGIN_AI, THRESHOLD_ABSOLUTE, THRESHOLD_RELATIVE,
+    defaultRoiExportFileName, formatRoiTableRow, formatRoiTableTsv, matchRois, parseRoiLabelFields, percentChange,
+    ROI_LABEL_FIELDS, ROI_ORIGIN_AI, THRESHOLD_ABSOLUTE, THRESHOLD_RELATIVE,
 )
 from EponaLib.roiset import SphereRoiSet  # noqa: E402
 from EponaLib.scene import runWhenSceneSettled, sceneIsBusy  # noqa: E402
@@ -1558,18 +1558,23 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.roiUpdateTimer.start()
             return
         activeTimePoint = self.activeTimePoint()
-        for timePoint in TIME_POINTS:
+        newer = newerTimePoint(self.timePoints())
+        older = 3 - newer
+        self._roiPriors = {}
+        for timePoint in (older, newer):   # the older study first: the newer one's labels show the change
             roiSet = self.roiSets[timePoint]
             pet = self.pet(timePoint)
             info = petValueInfo(pet) if pet is not None else None
             unit = valueKindUnit(info.kind) if info is not None else ""
             self._roiUnits[timePoint] = unit
             roiSet.setViews(views.timePointViewNodeIDs(timePoint))
+            priorStats = self.matchedPriorStats(timePoint, older) if timePoint == newer else None
+            self._roiPriors[timePoint] = priorStats or {}
             try:
                 result = roiSet.update(pet, self.roiRadiusSpinBox.value,
                                        (self.roiRadiusSpinBox.minimum, self.roiRadiusSpinBox.maximum),
                                        self.currentThreshold(), self.roiLabelFields(), unit,
-                                       self.selectedRoiPointID(timePoint))
+                                       self.selectedRoiPointID(timePoint), priorStats=priorStats)
             except Exception:
                 logging.exception(f"EponaCompare: could not update the ROIs of time point {timePoint}")
                 continue
@@ -1592,6 +1597,28 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 self.syncRoiControls(timePoint, result["selectedID"])
         self._applyThresholdModeToSpinBox(self.currentThreshold()[0])
         self.updateRoiEditTarget()
+
+    def matchedPriorStats(self, timePoint, olderTimePoint):
+        """
+        {pointID: statistics of the older study's ROI at the same place} for the ROIs of timePoint (the newer study).
+        Both studies are registered, so ROIs on the same lesion have (nearly) the same world centre; no link is stored.
+        Only when both are measured in the same unit (SUV with SUV, ...); the older study must be updated first.
+        """
+        unit, olderUnit = self._roiUnits.get(timePoint, ""), self._roiUnits.get(olderTimePoint, "")
+        if not unit or unit != olderUnit or not self.logic.isAccepted():
+            return {}
+        olderSet = self.roiSets[olderTimePoint]
+        olderStats = {row[0]: row[3] for row in self._roiRows.get(olderTimePoint) or [] if row[3] is not None}
+        olderRois = [(row[0], olderSet.centers[row[0]], row[2]) for row in self._roiRows.get(olderTimePoint) or []
+                     if row[0] in olderStats and row[0] in olderSet.centers]
+        if not olderRois:
+            return {}
+        try:
+            rois = self.roiSets[timePoint].currentRois(self.roiRadiusSpinBox.value)
+        except Exception:
+            logging.exception("EponaCompare: could not read the ROI positions")
+            return {}
+        return {pointID: olderStats[priorID] for pointID, priorID in matchRois(rois, olderRois).items()}
 
     @staticmethod
     def jumpSliceViewsTo(positionWorld):
@@ -1618,8 +1645,17 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         wasBlocked = table.blockSignals(True)
         try:
             table.setRowCount(len(rows))
+            priors = getattr(self, "_roiPriors", {}).get(timePoint) or {}
             for rowIndex, (pointID, name, radius, stats, threshold, origin) in enumerate(rows):
-                for column, text in enumerate(formatRoiTableRow(name, radius, stats, threshold, unit=unit)):
+                texts = formatRoiTableRow(name, radius, stats, threshold, unit=unit)
+                prior = priors.get(pointID)
+                if prior is not None and stats is not None:
+                    # Max | Mean | MTV | TLG columns: change against the same lesion on the older study
+                    for column, key in ((3, "max"), (4, "segMean"), (5, "mtvMl"), (6, "tlg")):
+                        change = percentChange(stats.get(key), prior.get(key))
+                        if change and texts[column] != "-":
+                            texts[column] = f"{texts[column]} ({change})"
+                for column, text in enumerate(texts):
                     item = qt.QTableWidgetItem(text)
                     if column == 0:
                         item.setData(qt.Qt.UserRole, pointID)

@@ -19,7 +19,8 @@ from .layouts import (
     showOnSecondScreen,
 )
 from .display import (
-    CUSTOM_COLOR_MAPS, customColorNode, fillHotIronTable, findColorNode, fitSliceKeepingPosition, mipGreyRange,
+    CUSTOM_COLOR_MAPS, customColorNode, fillHotIronTable, findColorNode, fitSliceKeepingPosition, keepMipZoom,
+    mipGreyRange,
     setMipTransferFunctions, syncSliceViewSize, useSmallestOrientationMarker,
 )
 from .measure import isRulerNode
@@ -491,6 +492,7 @@ def fitMip(timePoint, centerWorld, rotateToAnterior=True, extents=None):
     camera.SetPosition(*[p + c - f for p, c, f in zip(position, centerWorld, focalPoint)])
     scale = mipParallelScale(extents, renderer.GetSize())
     camera.SetParallelScale(scale or MIP_FIT_HEIGHT_MM / 2.0)
+    keepMipZoom(view, widget.mrmlViewNode())   # a later view node change (rotation) keeps this zoom
     renderer.ResetCameraClippingRange()
     view.forceRender()
 
@@ -509,6 +511,8 @@ def setMipRotation(enabled, speedMs):
         if viewNode is None:
             continue
         wasModifying = viewNode.StartModify()
+        widget = threeDWidget(timePoint)
+        keepMipZoom(widget.threeDView() if widget is not None else None, viewNode)   # no zoom jump
         viewNode.SetAnimationMs(int(speedMs))
         viewNode.SetAnimationMode(1 if enabled else 0)   # vtkMRMLViewNode Spin / Off
         viewNode.EndModify(wasModifying)

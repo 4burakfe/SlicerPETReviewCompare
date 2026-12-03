@@ -353,6 +353,26 @@ def centerSliceOnVolume(sliceNode, volumeNode, onlyIfOutside=False):
     return True
 
 
+def keepMipZoom(threeDView, viewNode):
+    """
+    Slicer sets an orthographic camera's zoom (parallel scale) to the view node's field of view every time the view
+    node changes, e.g. when the MIP rotation is started or stopped: the MIP jumped to another zoom. Copy the zoom on
+    screen into the view node first (call it inside the same StartModify / EndModify), so such a change keeps it.
+    """
+    if threeDView is None or viewNode is None:
+        return
+    try:
+        renderer = threeDView.renderWindow().GetRenderers().GetFirstRenderer()
+        camera = renderer.GetActiveCamera() if renderer is not None else None
+        if camera is None or not camera.GetParallelProjection():
+            return
+        scale = float(camera.GetParallelScale())
+        if scale > 0 and abs(float(viewNode.GetFieldOfView()) - scale) > 1e-6:
+            viewNode.SetFieldOfView(scale)
+    except Exception:
+        logging.debug("Epona: could not keep the MIP zoom", exc_info=True)
+
+
 def useSmallestOrientationMarker(viewNode):
     """The orientation marker (the cube / figure with A, S, R... set in Slicer's view settings) at its smallest
     size in this view. The marker type itself is left as the user chose it."""
