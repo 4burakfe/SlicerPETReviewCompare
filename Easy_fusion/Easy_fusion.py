@@ -3134,9 +3134,10 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                     slicer.util.errorDisplay("The PyTorch Utils module was not found. Install the 'PyTorch' "
                                              "extension from the Extensions Manager and restart Slicer.")
             return False
+        from EponaLib.filters import importMonai  # MONAI without its unused heavy optional packages
         for moduleName, requirement in (("monai", "monai"), ("einops", FILTER_EINOPS_REQUIREMENT)):
             try:
-                importlib.import_module(moduleName)
+                importMonai() if moduleName == "monai" else importlib.import_module(moduleName)
                 continue
             except ImportError:
                 pass
@@ -3150,7 +3151,7 @@ class Easy_fusionWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             finally:
                 qt.QApplication.restoreOverrideCursor()
             importlib.invalidate_caches()
-            importlib.import_module(moduleName)  # raises if the installation did not work
+            importMonai() if moduleName == "monai" else importlib.import_module(moduleName)  # raises if it did not work
         return True
 
     def showFilteredVolume(self, sourceNode, filteredNode, otherNode, target):

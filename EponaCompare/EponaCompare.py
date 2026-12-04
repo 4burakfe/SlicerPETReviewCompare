@@ -47,6 +47,7 @@ from EponaLib.shortcuts import (  # noqa: E402
 )
 from EponaLib import slicescroll  # noqa: E402
 from EponaLib import mippick  # noqa: E402
+from EponaLib.panel import addBanner, ElidedButton, fitPanel, releasePanel  # noqa: E402
 from EponaLib.studyinfo import displayTime, imagingTime, volumeLabel  # noqa: E402
 from EponaLib.toolbar import (  # noqa: E402
     CT_PRESET_ICONS, EponaToolBar, isToolbarEnabled, LAYOUT_ICONS, PERCENT_PRESET_ICONS, richToolTip,
@@ -235,7 +236,7 @@ class VolumeSelector:
         self.combo.setToolTip(toolTip)
         self.combo.setSizePolicy(qt.QSizePolicy.Expanding, qt.QSizePolicy.Fixed)
         self.combo.setSizeAdjustPolicy(qt.QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.combo.setMinimumContentsLength(24)
+        self.combo.setMinimumContentsLength(12)   # a long name is cut with "..." (the panel stays narrow)
         self._onChanged = onChanged
         self._refreshing = False
         self.combo.connect("currentIndexChanged(int)", self._onIndexChanged)
@@ -306,6 +307,7 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
     def setup(self):
         ScriptedLoadableModuleWidget.setup(self)
+        addBanner(self.layout, MODULE_NAME)   # the Epona banner, as wide as the panel
         self.logic = EponaCompareLogic()
         # Window / panel resized: fit the views again once their size has settled (see onViewsResized)
         self.resizeWatcher = SliceViewResizeWatcher(self.onViewsResized, onResizeStarted=self.onViewsResizeStarted)
@@ -449,6 +451,7 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.restoreSelections()
         self.connectRoiSets()
         self.setupToolbar()
+        fitPanel(self.parent)   # combos elide, labels wrap: the panel can be made narrow (also re-applied in enter)
         if self.logic.isAccepted() and views.isCompareLayoutShown() and self.logic.timePointsComplete():
             self.refreshReading(fit=False)
 
@@ -466,6 +469,7 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 logging.exception("EponaCompare: could not remove the toolbar")
             self.toolbar = None
         unregisterShortcuts(MODULE_NAME)
+        releasePanel(self.parent)
         self._panelLimitActive = False
         restorePanelWidth(MODULE_NAME)
         slicescroll.instance().release(MODULE_NAME)
@@ -516,6 +520,10 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self._panelLimitActive = True   # the module panel no wider than 600 px while the module is shown
         self.enforcePanelWidth()
         self.schedulePanelWidth()
+        try:
+            fitPanel(self.parent)
+        except Exception:
+            logging.exception("EponaCompare: could not fit the panel")
         try:
             self.leftDragScrollCheckBox.checked = slicescroll.leftDragScrollEnabled()
             slicescroll.instance().acquire(MODULE_NAME)
@@ -880,10 +888,11 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     # ------------------------------------------------------------------------------------------------------
 
     def _buttonRow(self, buttonSpecs, toolTip=None):
-        """Horizontal row of push buttons from (text, callback) or (text, callback, tooltip) tuples."""
+        """Horizontal row of push buttons from (text, callback) or (text, callback, tooltip) tuples. The buttons may
+        get narrower than their texts (cut with "..."), so the row never makes the panel wider."""
         rowLayout = qt.QHBoxLayout()
         for spec in buttonSpecs:
-            button = qt.QPushButton(spec[0])
+            button = ElidedButton(spec[0])
             buttonToolTip = spec[2] if len(spec) > 2 else toolTip
             if buttonToolTip:
                 button.setToolTip(buttonToolTip)
@@ -891,6 +900,12 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             rowLayout.addWidget(button)
             self._panelButtons.append(button)  # parentless until the layout is added: keep a Python reference
         return rowLayout
+
+    def _addHeading(self, form, text):
+        """A control's label on its own row (the control goes on the next row, as wide as the panel)."""
+        label = qt.QLabel(text)
+        form.addRow(label)
+        return label
 
     def setupReadingSection(self):
         self._panelButtons = []
@@ -910,27 +925,33 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.layoutButtonGroup.setExclusive(True)
         self.layoutButtons = {}
         for index, (layoutID, text, tip) in enumerate(COMPARE_LAYOUT_BUTTONS):
-            layoutButton = qt.QPushButton(text)
+            layoutButton = ElidedButton(text)
             layoutButton.checkable = True
             layoutButton.setToolTip(tip)
             layoutButton.connect("clicked()", lambda layoutID=layoutID: self.setCompareLayout(layoutID))
             self.layoutButtonGroup.addButton(layoutButton)
             grid.addWidget(layoutButton, index // 2, index % 2)
             self.layoutButtons[layoutID] = layoutButton
-        form.addRow("Layout:", grid)
+        # Each control's label on its own row above it: label + buttons side by side made the panel too wide
+        self._addHeading(form, "Layout:")
+        form.addRow(grid)
 
+        self._addHeading(form, "PET color map:")
         for start in range(0, len(PET_COLOR_MAPS), 3):
-            form.addRow("PET color map:" if start == 0 else "", self._buttonRow(
+            form.addRow(self._buttonRow(
                 [(text, lambda name=name: self.onColorMap(name)) for text, name in PET_COLOR_MAPS[start:start + 3]]))
-        form.addRow("CT presets:", self._buttonRow(
+        self._addHeading(form, "CT presets:")
+        form.addRow(self._buttonRow(
             [(text.replace("CT: ", ""), lambda window=window, level=level: self.onCtPreset(window, level),
               f"Both time points. Shortcut: {key} with the mouse over a compare CT view")
              for text, window, level, key in CT_WINDOW_PRESETS]))
-        form.addRow("PET presets (SUV):", self._buttonRow(
+        self._addHeading(form, "PET presets (SUV):")
+        form.addRow(self._buttonRow(
             [(text, lambda upper=upper: self.onSuvPreset(upper),
               f"Both time points. Shortcut: {key} over a compare fusion, PET or MIP view (SUV volumes)")
              for text, upper, key in PET_SUV_PRESETS]))
-        form.addRow("SPECT presets (% max):", self._buttonRow(
+        self._addHeading(form, "SPECT presets (% max):")
+        form.addRow(self._buttonRow(
             [(f"0–{percent}%", lambda percent=percent: self.onPercentPreset(percent))
              for percent in SPECT_PERCENT_OF_MAX_PRESETS],
             toolTip="Each time point from 0 to this percentage of its own maximum."))
@@ -953,10 +974,12 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.rotationSpeedSlider.toolTip = "Lower is faster (ms per step)"
         rotationRow.addWidget(self.rotationButton)
         rotationRow.addWidget(self.rotationSpeedSlider)
-        form.addRow("MIPs:", rotationRow)
-        form.addRow("Quick view:", self._buttonRow([("Anterior", lambda: self.onQuickView(3)),
-                                                    ("Left", lambda: self.onQuickView(0)),
-                                                    ("Right", lambda: self.onQuickView(1))]))
+        self._addHeading(form, "MIPs:")
+        form.addRow(rotationRow)
+        self._addHeading(form, "Quick view:")
+        form.addRow(self._buttonRow([("Anterior", lambda: self.onQuickView(3)),
+                                     ("Left", lambda: self.onQuickView(0)),
+                                     ("Right", lambda: self.onQuickView(1))]))
         self.windowInfoCheckBox = qt.QCheckBox("Window info and time point in the views")
         self.windowInfoCheckBox.checked = True
         self.windowInfoCheckBox.setToolTip("Bottom-right corner of each compare view: time point (imaging date), "
@@ -1492,7 +1515,8 @@ class EponaCompareWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             checkBox.connect("toggled(bool)", self.onRoiLabelFieldsChanged)
             fieldsLayout.addWidget(checkBox, position // 4, position % 4)
             self.roiLabelFieldCheckBoxes[key] = checkBox
-        form.addRow("Show near ROI:", fieldsLayout)
+        self._addHeading(form, "Show near ROI:")
+        form.addRow(fieldsLayout)
         self.showRoisOnMipCheckBox = qt.QCheckBox("Show ROI segments and values on the MIPs")
         self.showRoisOnMipCheckBox.checked = True
         form.addRow(self.showRoisOnMipCheckBox)

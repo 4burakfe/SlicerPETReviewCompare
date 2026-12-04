@@ -19,11 +19,13 @@ Modules, lowest first (each imports only from the ones before it):
   measure   distance ruler (line markups for looking only, never in the ROI tables)
   compareviews  reading views of the compare module: twins, MIPs, view contents, layouts, Monitor 2
   toolbar   the module toolbar (top of the window while a module is open): picture buttons, panel hiding
+  panel     module panel: the Epona banner, panels that never get wider than Slicer's module panel (combos
+            elide, labels wrap, buttons cut their text with "...")
   tests     unit tests of the pure helpers (run by the module's self test, or: python -m EponaLib.tests)
 """
 
 SUBMODULES = ("scene", "shortcuts", "layouts", "values", "studyinfo", "display", "roi", "roiset", "filters",
-              "overlays", "registration", "slicescroll", "mippick", "measure", "compareviews", "toolbar", "tests")
+              "overlays", "registration", "slicescroll", "mippick", "measure", "compareviews", "toolbar", "panel", "tests")
 
 
 def reloadAll():

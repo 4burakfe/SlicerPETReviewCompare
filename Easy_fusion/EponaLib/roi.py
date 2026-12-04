@@ -180,25 +180,49 @@ def percentChange(value, priorValue):
 
 
 # Compare module: an ROI of the newer study belongs to the same lesion as an ROI of the older study when their
-# centres (world, after the registration) are at most the larger radius apart, but never less than this
+# centres (world, after the registration) are at most the larger radius apart (the centre of one lies inside the
+# other), but never less than ROI_MATCH_MIN_DISTANCE_MM. Pairs left over may still match more loosely, only when
+# nothing else could be confused with them: the two spheres touch or overlap (or the centres are at most
+# ROI_MATCH_LOOSE_MIN_DISTANCE_MM apart) and each is the only ROI of the other study that near.
 ROI_MATCH_MIN_DISTANCE_MM = 10.0
+ROI_MATCH_LOOSE_MIN_DISTANCE_MM = 20.0
 
 
-def matchRois(rois, priorRois, minDistance=ROI_MATCH_MIN_DISTANCE_MM):
+def matchRois(rois, priorRois, minDistance=ROI_MATCH_MIN_DISTANCE_MM,
+              looseMinDistance=ROI_MATCH_LOOSE_MIN_DISTANCE_MM):
     """
-    ROIs of two registered studies at the same place: {pointID: priorPointID}, each ROI used once, closest pairs
-    first. rois / priorRois: (pointID, centre (world), radius mm). A pair counts when the centres are at most
-    max(radius, prior radius, minDistance) apart.
+    ROIs of two registered studies at the same place: {pointID: priorPointID}, each ROI used once.
+    rois / priorRois: (pointID, centre (world), radius mm).
+    1. Close pairs, closest first: the centres at most max(radius, prior radius, minDistance) apart.
+    2. ROIs still without a partner: a pair whose spheres touch or overlap (centres at most radius + prior radius,
+       or looseMinDistance, apart) when neither has any other ROI of the other study that near (not even one
+       matched in step 1), so a lesion that moved a little or changed size is still followed but two neighbouring
+       lesions are never mixed up.
     """
-    pairs = []
+    def radiusOf(value):
+        return float(value or 0.0)
+
+    pairs, near = [], []
     for pointID, center, radius in rois:
         for priorID, priorCenter, priorRadius in priorRois:
             distance = _distance(center, priorCenter)
-            if distance <= max(float(radius or 0.0), float(priorRadius or 0.0), minDistance):
+            if distance <= max(radiusOf(radius), radiusOf(priorRadius), minDistance):
                 pairs.append((distance, pointID, priorID))
+            if distance <= max(radiusOf(radius) + radiusOf(priorRadius), looseMinDistance, minDistance):
+                near.append((pointID, priorID))
     matches, usedPrior = {}, set()
     for _, pointID, priorID in sorted(pairs, key=lambda p: p[0]):
         if pointID not in matches and priorID not in usedPrior:
+            matches[pointID] = priorID
+            usedPrior.add(priorID)
+    nearPrior, nearRoi = {}, {}
+    for pointID, priorID in near:
+        nearPrior.setdefault(pointID, set()).add(priorID)
+        nearRoi.setdefault(priorID, set()).add(pointID)
+    for pointID, priorID in near:
+        if pointID in matches or priorID in usedPrior:
+            continue
+        if nearPrior[pointID] == {priorID} and nearRoi[priorID] == {pointID}:
             matches[pointID] = priorID
             usedPrior.add(priorID)
     return matches

@@ -59,6 +59,37 @@ FILTER_PUBLISHED_MODELS = (
     ("CT_superres24.pth", "SuperRes_Models", 80994495,
      "51a8ce1b383f3803bdace09f4a6e5e9ee63e8c51b48ef6476b8cac477763bb87"),
 )
+
+# Optional packages MONAI imports at start-up (all its submodules are loaded) although the networks used here never
+# need them; torchvision alone pulls in torch._dynamo and sympy. Hiding them while MONAI loads halves its import time
+# (7.8 -> 3.8 s with CUDA torch) and keeps ~190 MB less RAM in Slicer, with identical network outputs (measured
+# 2026-12-04). They are only hidden during that one import, so anything importing them later gets the real package.
+MONAI_SKIPPED_OPTIONAL_PACKAGES = ("torchvision", "pandas", "matplotlib", "sklearn", "ignite", "pyarrow", "tifffile",
+                                   "cv2", "networkx", "nibabel")
+
+
+def importMonai():
+    """Import MONAI without its unused optional dependencies (nothing to do when it is already imported).
+    Raises ImportError when MONAI is not installed, like a plain "import monai"."""
+    import importlib
+    import sys
+    if sys.modules.get("monai") is not None:
+        return sys.modules["monai"]
+    hidden = [name for name in MONAI_SKIPPED_OPTIONAL_PACKAGES if name not in sys.modules]
+    for name in hidden:
+        sys.modules[name] = None  # "import name" raises ImportError, which MONAI's optional_import tolerates
+    try:
+        return importlib.import_module("monai")
+    except Exception:
+        # not installed, or a MONAI version that needs one of them: forget the partial import, import it normally
+        for name in [m for m in sys.modules if m == "monai" or m.startswith("monai.")]:
+            del sys.modules[name]
+    finally:
+        for name in hidden:
+            if name in sys.modules and sys.modules[name] is None:
+                del sys.modules[name]
+    return importlib.import_module("monai")
+
 # Inference settings of the PETDenoise module, so a model gives the same result in both modules
 FILTER_WINDOW_OVERLAP = 0.25
 FILTER_MIN_VRAM_GB = 1.9
@@ -627,6 +658,7 @@ class Easy_fusionFilterLogic:
         """
         import torch.nn as nn
         import torch.nn.functional as F
+        importMonai()
         from monai import __version__ as monaiVersion
         from monai.networks.nets import UNet, SwinUNETR
         from packaging import version
@@ -915,6 +947,7 @@ class Easy_fusionFilterLogic:
         leaves nothing behind. Returns (outputNode, device description, seconds).
         """
         import torch
+        importMonai()
         from monai.inferers import sliding_window_inference
 
         report = report or (lambda text, done=0, total=0: None)

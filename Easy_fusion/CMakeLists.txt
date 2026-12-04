@@ -21,6 +21,7 @@ set(MODULE_PYTHON_SCRIPTS
   EponaLib/measure.py
   EponaLib/compareviews.py
   EponaLib/toolbar.py
+  EponaLib/panel.py
   EponaLib/tests.py
   )
 

@@ -215,6 +215,23 @@ class RoiTest(unittest.TestCase):
         self.assertEqual(roi.matchRois(twin, prior[:1] + prior[2:]), {"d": "x", "a": "z"})
         self.assertEqual(roi.matchRois(rois, []), {})
 
+    def test_match_rois_loose(self):
+        # 18 mm apart, radius 10 / 8: no centre inside the other sphere, but the spheres overlap and nothing else is
+        # near either of them: the same lesion
+        rois = [("a", (0.0, 0.0, 0.0), 10.0)]
+        prior = [("x", (18.0, 0.0, 0.0), 8.0)]
+        self.assertEqual(roi.matchRois(rois, prior), {"a": "x"})
+        # small ROIs 15 mm apart: within the 20 mm loose minimum
+        self.assertEqual(roi.matchRois([("a", (0.0, 0.0, 0.0), 4.0)], [("x", (15.0, 0.0, 0.0), 4.0)]), {"a": "x"})
+        # far apart (spheres do not touch): no match
+        self.assertEqual(roi.matchRois(rois, [("x", (30.0, 0.0, 0.0), 8.0)]), {})
+        # a second older ROI also near a: could be either lesion, so no loose match
+        self.assertEqual(roi.matchRois(rois, prior + [("y", (-17.0, 0.0, 0.0), 8.0)]), {})
+        # b is near x only, but x is also near a (matched to z in the first step): still too close to call
+        rois2 = [("a", (0.0, 0.0, 0.0), 10.0), ("b", (30.0, 0.0, 0.0), 10.0)]
+        prior2 = [("z", (2.0, 0.0, 0.0), 10.0), ("x", (16.0, 0.0, 0.0), 6.0)]
+        self.assertEqual(roi.matchRois(rois2, prior2), {"a": "z"})
+
 
 class FilterModelTest(unittest.TestCase):
 
