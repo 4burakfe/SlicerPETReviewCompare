@@ -174,7 +174,7 @@ class Easy_fusion(ScriptedLoadableModule):
     def __init__(self, parent):
         ScriptedLoadableModule.__init__(self, parent)
         parent.title = "Epona - SPECT/PET Review"
-        parent.categories = ["Nuclear Medicine",""]
+        parent.categories = ["Nuclear Medicine"]
         parent.dependencies = []
         parent.contributors = ["Burak Demir, MD, FEBNM"]
         # the large Epona logo in the help text (the module icon is a small symbol)
